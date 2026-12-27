@@ -209,7 +209,11 @@ class CameraLapApp:
         self._font_normal = tkfont.Font(root=self.root, family=family, size=10)
         self._font_bold = tkfont.Font(root=self.root, family=family, size=10, weight="bold")
         self._font_h2 = tkfont.Font(root=self.root, family=family, size=12, weight="bold")
-        self._font_clock = tkfont.Font(root=self.root, family=family, size=14, weight="bold")
+        self._font_clock = tkfont.Font(root=self.root, family=family, size=18, weight="bold")
+        self._font_results = tkfont.Font(root=self.root, family=family, size=12, weight="bold")
+        self._font_results_heading = tkfont.Font(
+            root=self.root, family=family, size=10, weight="bold"
+        )
         self._countdown_font = tkfont.Font(root=self.root, family=family, size=64, weight="bold")
         self._overlay_font = tkfont.Font(root=self.root, family=family, size=9, weight="bold")
         self._overlay_badge_font = tkfont.Font(root=self.root, family=family, size=10, weight="bold")
@@ -280,6 +284,27 @@ class CameraLapApp:
             "Treeview",
             background=[("selected", "#cfe3fb")],
             foreground=[("selected", "#0f172a")],
+        )
+        # Większa, czytelniejsza tabela aktualnych czasów.
+        style.configure(
+            "Results.Treeview",
+            rowheight=36,
+            background=PANEL_BG,
+            fieldbackground=PANEL_BG,
+            foreground=TEXT,
+            font=self._font_results,
+        )
+        style.map(
+            "Results.Treeview",
+            background=[("selected", "#cfe3fb")],
+            foreground=[("selected", "#0f172a")],
+        )
+        style.configure(
+            "Results.Treeview.Heading",
+            font=self._font_results_heading,
+            background="#e2e8f0",
+            foreground=TEXT,
+            padding=(4, 5),
         )
         style.configure("Horizontal.TScale", background=BG)
         style.configure("TCheckbutton", background=BG, font=self._font_normal)
@@ -390,7 +415,7 @@ class CameraLapApp:
         main.grid(row=1, column=0, sticky="nsew")
         main.rowconfigure(0, weight=1)
         main.columnconfigure(0, weight=1)
-        main.columnconfigure(1, weight=0, minsize=480)
+        main.columnconfigure(1, weight=0, minsize=600)
 
         left = ttk.Frame(main)
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
@@ -471,7 +496,7 @@ class CameraLapApp:
             font=self._font_bold,
             bg="#e2e8f0",
             fg="#334155",
-            wraplength=430,
+            wraplength=545,
         )
         self.race_banner.grid(row=1, column=0, sticky="ew", pady=(5, 0))
         self.race_banner.grid_remove()
@@ -485,28 +510,35 @@ class CameraLapApp:
             tree_frame,
             columns=columns,
             show="headings",
-            height=4,
+            height=3,
             selectmode="none",
+            style="Results.Treeview",
         )
+        time_width = max(86, self._font_results.measure("00:00.000") + 22)
+        lap_width = max(60, self._font_results.measure("20/20") + 20)
         headings = (
-            ("car", "Auto", 88, "w", True),
-            ("laps", "Okr.", 44, "center", False),
-            ("last", "Ostatnie", 66, "center", False),
-            ("best", "Najlepsze", 70, "center", False),
-            ("current", "Aktualne", 70, "center", False),
-            ("total", "Łącznie", 70, "center", False),
+            ("car", "Auto", 120, "w", True),
+            ("laps", "Okr.", lap_width, "center", False),
+            ("last", "Ostatnie", time_width, "center", False),
+            ("best", "Najlepsze", time_width, "center", False),
+            ("current", "Aktualne", time_width, "center", False),
+            ("total", "Łącznie", time_width, "center", False),
         )
         for key, text, width, anchor, stretch in headings:
             self.results_tree.heading(key, text=text, anchor=anchor)
             self.results_tree.column(
                 key,
                 width=width,
-                minwidth=width if not stretch else 60,
+                minwidth=100 if stretch else width,
                 anchor=anchor,
                 stretch=stretch,
             )
-        self.results_tree.tag_configure("even", background="#ffffff")
-        self.results_tree.tag_configure("odd", background="#f8fafc")
+        self.results_tree.tag_configure(
+            "even", background="#ffffff", font=self._font_results
+        )
+        self.results_tree.tag_configure(
+            "odd", background="#f8fafc", font=self._font_results
+        )
 
         scroll = ttk.Scrollbar(tree_frame, orient="vertical", command=self.results_tree.yview)
         self.results_tree.configure(yscrollcommand=scroll.set)
@@ -725,7 +757,7 @@ class CameraLapApp:
             variable=self.race_mode_var,
             command=self._on_race_mode_changed,
         )
-        self.race_mode_first_radio.grid(row=2, column=0, sticky="w", pady=(6, 0))
+        self.race_mode_first_radio.grid(row=2, column=0, sticky="w", pady=(4, 0))
         ttk.Label(
             tab,
             text=(
@@ -762,7 +794,7 @@ class CameraLapApp:
             variable=self.starter_enabled_var,
             command=self._on_starter_enabled_changed,
         )
-        self.starter_enabled_check.grid(row=6, column=0, sticky="w", pady=(4, 0))
+        self.starter_enabled_check.grid(row=6, column=0, sticky="w", pady=(2, 0))
 
         self.direction_lock_check = ttk.Checkbutton(
             tab,
@@ -770,7 +802,7 @@ class CameraLapApp:
             variable=self.direction_lock_enabled_var,
             command=self._on_direction_lock_enabled_changed,
         )
-        self.direction_lock_check.grid(row=7, column=0, sticky="w", pady=(4, 0))
+        self.direction_lock_check.grid(row=7, column=0, sticky="w", pady=(2, 0))
 
         self.race_info_label = ttk.Label(
             tab,
@@ -779,7 +811,7 @@ class CameraLapApp:
             wraplength=440,
             justify="left",
         )
-        self.race_info_label.grid(row=8, column=0, sticky="ew", pady=(4, 0))
+        self.race_info_label.grid(row=8, column=0, sticky="ew", pady=(2, 0))
 
     def _race_locked(self) -> bool:
         return self.timer.is_active or self._countdown_active
@@ -962,14 +994,6 @@ class CameraLapApp:
             command=self._reset_settings,
         )
         self.reset_settings_btn.grid(row=1, column=0, sticky="w", pady=(4, 0))
-
-        ttk.Label(
-            tab,
-            text="Zmiany działają od razu na podglądzie, także na zatrzymanej klatce.",
-            style="Muted.TLabel",
-            wraplength=440,
-            justify="left",
-        ).grid(row=2, column=0, sticky="ew", pady=(3, 0))
 
     def _make_scale(
         self,
