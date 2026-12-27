@@ -17,6 +17,9 @@ zaznaczonych raz na podglądzie. Program działa na Windows i Ubuntu.
   czasem między okrążeniami),
 - tabela wyników na żywo: liczba okrążeń, ostatnie okrążenie, najlepsze,
   aktualnie mierzone okrążenie i czas łączny,
+- tryb wyścigu z ustawianym dystansem (np. 20 okrążeń) i dwoma trybami:
+  **Kto pierwszy** oraz **Najlepszy czas** (najkrótsze pojedyncze okrążenie),
+- baner z ustawieniami wyścigu, aktualnym liderem i wynikiem końcowym,
 - przyciski Start / Pauza / Wznów / Zakończ sesję, automatyczna pauza przy
   utracie obrazu z kamery,
 - zapis raportu sesji do pliku tekstowego,
@@ -105,7 +108,20 @@ Jeśli kamera nie jest widoczna, sprawdź `ls -la /dev/video*`.
      samym kolorze;
    - **Minimalny czas między okrążeniami** - zabezpiecza przed podwójnym
      zliczeniem tego samego przejazdu.
-5. **Sesja.** Kliknij **Start sesji**. Od tego momentu:
+5. **Wyścig (opcjonalnie).** W zakładce **Wyścig** zaznacz **Włącz tryb
+   wyścigu**, ustaw liczbę okrążeń (domyślnie 20) i wybierz tryb:
+   - **Kto pierwszy** - wygrywa pierwsze autko, które ukończy ustaloną liczbę
+     okrążeń. Sesja kończy się automatycznie w chwili przekroczenia mety przez
+     zwycięzcę, a pozostałe autka mają w klasyfikacji liczbę okrążeń z tej chwili.
+   - **Najlepszy czas** - każde autko musi ukończyć ustalony dystans. Wygrywa
+     autko z najkrótszym pojedynczym okrążeniem. Sesja kończy się automatycznie,
+     gdy wszystkie autka ukończą dystans. Autko, które już ukończyło dystans,
+     nie zbiera kolejnych okrążeń.
+   Ustawienia wyścigu są blokowane na czas pomiaru i zapisywane w profilu.
+   Wyścig można też zakończyć ręcznie przyciskiem **Zakończ sesję** - zwycięzcą
+   zostaje wtedy autko z pełnym dystansem (jeśli żadne go nie ukończyło, wynik
+   to „Brak zwycięzcy”).
+6. **Sesja.** Kliknij **Start sesji**. Od tego momentu:
    - pierwsze przejście autka przez strefę kończy okrążenie nr 1 (czas liczony
      od startu sesji),
    - kolejne przejścia kończą kolejne okrążenia (czas od poprzedniego przejścia),
@@ -120,11 +136,16 @@ Jeśli kamera nie jest widoczna, sprawdź `ls -la /dev/video*`.
 | Kolumna | Znaczenie |
 | --- | --- |
 | Auto | nazwa autka z profilu |
-| Okr. | liczba zaliczonych okrążeń w sesji |
+| Okr. | liczba zaliczonych okrążeń; w trybie wyścigu jako `x/N`, np. `5/20` |
 | Ostatnie | czas ostatniego zaliczonego okrążenia |
 | Najlepsze | najkrótsze okrążenie w sesji |
-| Aktualne | czas bieżącego okrążenia (rośnie na żywo; przed pierwszym przejazdem liczony od startu sesji) |
+| Aktualne | czas bieżącego okrążenia (rośnie na żywo; przed pierwszym przejazdem liczony od startu sesji; po ukończeniu dystansu w wyścigu `--:--.---`) |
 | Łącznie | aktywny czas sesji w chwili ostatniego zaliczonego okrążenia |
+
+Gdy tryb wyścigu jest włączony, nad tabelą pojawia się baner wyścigu. Przed
+startem pokazuje dystans i tryb, w trakcie pomiaru aktualnego lidera (np.
+`prowadzi Auto 1 (5/20 okr.)` albo najlepsze okrążenie), a po zakończeniu -
+wynik i zwycięzcę.
 
 ## Pliki zapisywane przez aplikację
 
@@ -132,22 +153,28 @@ Pliki powstają w **katalogu, z którego uruchomiono program** (bieżący katalo
 roboczy procesu; skrypty `run_windows.bat` i `run_ubuntu.sh` nie zmieniają go):
 
 - `sesja_RRRRMMDD_HHMMSS.txt` - raport tekstowy UTF-8 z danej sesji: nagłówek
-  (data, kamera, strefa, autka i kolory), wszystkie zdarzenia (start, okrążenia,
-  pauzy, wznowienia, zakończenie) oraz podsumowanie z listą czasów okrążeń.
-  Każda linia jest od razu zapisywana na dysk.
+  (data, kamera, strefa, ustawienia wyścigu, autka i kolory), wszystkie zdarzenia
+  (start, okrążenia, pauzy, wznowienia, koniec wyścigu, zakończenie) oraz
+  podsumowanie z listą czasów okrążeń. Dla wyścigu raport zawiera dodatkową
+  sekcję `--- WYŚCIG ---` z wynikiem i klasyfikacją (okrążenia, czas łączny,
+  najlepsze okrążenie, status). Każda linia jest od razu zapisywana na dysk.
 - `profil_sesji.json` - profil sesji zapisywany automatycznie obok raportów:
   autka, próbki kolorów, obszar aktywacji, parametry wykrywania, minimalny czas
-  okrążenia oraz wybrana kamera. Przy następnym uruchomieniu jest wczytywany
-  automatycznie, więc autek nie trzeba rejestrować od nowa. Aby zacząć od
-  pustej konfiguracji, wystarczy usunąć lub zmienić nazwę tego pliku.
+  okrążenia, ustawienia wyścigu (włączenie, liczba okrążeń, tryb) oraz wybrana
+  kamera. Przy następnym uruchomieniu jest wczytywany automatycznie, więc autek
+  nie trzeba rejestrować od nowa. Aby zacząć od pustej konfiguracji, wystarczy
+  usunąć lub zmienić nazwę tego pliku.
 
 Przykładowy fragment raportu:
 
 ```text
 --- ZDARZENIA ---
 [14:05:02.120] +00:02.120 | START SESJI
+[14:05:02.120] +00:02.120 | WYŚCIG | 20 okr. | tryb: Kto pierwszy
 [14:05:09.845] +00:09.845 | AUTO: Czerwony Bolid | OKRĄŻENIE: 1 | CZAS OKR.: 00:09.845 | ŁĄCZNIE: 00:09.845
-[14:05:18.101] +00:18.101 | AUTO: Czerwony Bolid | OKRĄŻENIE: 2 | CZAS OKR.: 00:08.256 | ŁĄCZNIE: 00:18.101
+...
+[14:08:18.101] +03:18.101 | AUTO: Czerwony Bolid | OKRĄŻENIE: 20 | CZAS OKR.: 00:08.256 | ŁĄCZNIE: 03:18.101
+[14:08:18.102] +03:18.102 | KONIEC WYŚCIGU (automatyczny) | Czerwony Bolid wygrywa: 20 okr. w czasie 03:18.102
 ```
 
 ## Jak działa wykrywanie i liczenie okrążeń
@@ -237,14 +264,15 @@ requirements.txt        # zależności Pythona
 run_windows.bat         # uruchomienie na Windows (tworzy .venv)
 run_ubuntu.sh           # uruchomienie na Ubuntu (tworzy .venv)
 cameralap/
-  app.py                # interfejs Tkinter, podgląd, rysowanie, sesja
+  app.py                # interfejs Tkinter, podgląd, rysowanie, sesja, wyścig
   camera.py             # wykrywanie kamer i wątek strumienia wideo
   colors.py             # próbki HSV, maski, tracker autek
-  models.py             # model profilu, autek, kolorów i strefy
+  models.py             # model profilu, autek, kolorów, strefy i wyścigu
   storage.py            # profil JSON i raport tekstowy sesji
-  timing.py             # pomiar czasu, okrążenia, strefa aktywacji
+  timing.py             # pomiar czasu, okrążenia, strefa, tryby wyścigu
 tests/
   test_colors.py
   test_models_storage.py
+  test_race.py
   test_timing.py
 ```

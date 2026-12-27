@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TextIO
 
 from .models import Profile
-from .timing import SessionTimer, format_time
+from .timing import RACE_MODE_LABELS, RaceOutcome, SessionTimer, format_time
 
 PROFILE_FILENAME = "profil_sesji.json"
 SESSION_PREFIX = "sesja_"
@@ -128,6 +128,13 @@ class SessionLogger:
             if zone is not None
             else "nie zaznaczono"
         )
+        race = profile.race.normalized()
+        if race.enabled:
+            race_text = (
+                f"{race.laps} okr., tryb: {RACE_MODE_LABELS.get(race.mode, race.mode)}"
+            )
+        else:
+            race_text = "wyłączony"
 
         lines = [
             "CAMERA LAP - RAPORT SESJI",
@@ -138,6 +145,7 @@ class SessionLogger:
             f"Obszar aktywacji : {zone_text}",
             f"Min. czas okr.   : {profile.timing.normalized().min_lap_time:.2f} s",
             f"Tolerancja barwy : +/-{profile.detection.normalized().hue_tolerance} (HSV)",
+            f"Wyścig          : {race_text}",
             "",
             "Autka i próbki kolorów:",
         ]
@@ -175,7 +183,12 @@ class SessionLogger:
             f"ŁĄCZNIE: {format_time(record.total_time)}"
         )
 
-    def write_summary(self, timer: SessionTimer, end_wall: datetime) -> None:
+    def write_summary(
+        self,
+        timer: SessionTimer,
+        end_wall: datetime,
+        race_outcome: RaceOutcome | None = None,
+    ) -> None:
         total = timer.elapsed()
         self._write_line("")
         self._write_line("--- PODSUMOWANIE ---")
@@ -201,6 +214,32 @@ class SessionLogger:
                     f"  Okr. {lap.number} | czas {format_time(lap.lap_time)} | "
                     f"łącznie {format_time(lap.total_time)} | "
                     f"godzina {lap.wall_time:%H:%M:%S}.{lap.wall_time.microsecond // 1000:03d}"
+                )
+
+        if race_outcome is not None:
+            self._write_line("")
+            self._write_line("--- WYŚCIG ---")
+            self._write_line(f"Dystans          : {race_outcome.target_laps} okr.")
+            self._write_line(
+                f"Tryb             : {RACE_MODE_LABELS.get(race_outcome.mode, race_outcome.mode)}"
+            )
+            self._write_line(
+                f"Zakończenie      : {'automatyczne' if race_outcome.auto else 'ręczne'}"
+            )
+            self._write_line(f"Wynik            : {race_outcome.message}")
+            self._write_line("Klasyfikacja:")
+            for position, standing in enumerate(race_outcome.standings, start=1):
+                if standing.winner:
+                    status = "WYGRYWA"
+                elif standing.finished:
+                    status = "UKOŃCZYŁ"
+                else:
+                    status = "NIE UKOŃCZYŁ"
+                self._write_line(
+                    f"  {position}. {standing.name} | "
+                    f"okrążenia {standing.lap_count}/{standing.target_laps} | "
+                    f"czas łączny {format_time(standing.total_time)} | "
+                    f"najlepsze okr. {format_time(standing.best_lap)} | {status}"
                 )
 
         self._write_line("")

@@ -8,7 +8,18 @@ from datetime import datetime
 from enum import Enum
 from typing import Callable, Iterable
 
-from .models import ActivationZone, TrackedObject
+from .models import (
+    RACE_MODE_BEST_LAP,
+    RACE_MODE_FIRST_TO_FINISH,
+    ActivationZone,
+    RaceSettings,
+    TrackedObject,
+)
+
+RACE_MODE_LABELS = {
+    RACE_MODE_FIRST_TO_FINISH: "Kto pierwszy",
+    RACE_MODE_BEST_LAP: "Najlepszy czas",
+}
 
 
 class SessionState(str, Enum):
@@ -246,6 +257,256 @@ class SessionTimer:
                 )
             )
         return result
+
+
+@dataclass(frozen=True)
+class RaceStanding:
+    """Pozycja autka w klasyfikacji wyścigu."""
+
+    object_id: str
+    name: str
+    lap_count: int
+    target_laps: int
+    finished: bool
+    total_time: float | None
+    finish_time: float | None
+    best_lap: float | None
+    winner: bool
+
+
+@dataclass(frozen=True)
+class RaceOutcome:
+    """Wynik zakończonego wyścigu."""
+
+    mode: str
+    target_laps: int
+    auto: bool
+    completed: bool
+    winner_id: str | None
+    winner_name: str | None
+    winning_time: float | None
+    message: str
+    standings: list[RaceStanding]
+
+
+class RaceController:
+    """Logika wyścigu na ustalonym dystansie.
+
+    Tryby:
+    - first_to_finish ("Kto pierwszy"): wyścig kończy się w chwili, gdy
+      pierwsze autko ukończy ustaloną liczbę okrążeń.
+    - best_lap ("Najlepszy czas"): każde autko musi ukończyć ustalony dystans,
+      a wygrywa autko z najkrótszym pojedynczym okrążeniem. Wyścig kończy się
+      automatycznie, gdy wszystkie autka ukończą dystans.
+    """
+
+    def __init__(self, objects: Iterable[TrackedObject], settings: RaceSettings) -> None:
+        self.settings = settings.normalized()
+        self.enabled = self.settings.enabled
+        self.target_laps = self.settings.laps
+        self.mode = self.settings.mode
+        self._cars: list[tuple[str, str]] = [(obj.id, obj.name) for obj in objects]
+        self._names: dict[str, str] = {object_id: name for object_id, name in self._cars}
+        self._car_order: dict[str, int] = {
+            object_id: index for index, (object_id, _name) in enumerate(self._cars)
+        }
+        self._finish_order: list[str] = []
+        self._finish_times: dict[str, float] = {}
+        self.outcome: RaceOutcome | None = None
+
+    def is_finished(self, object_id: str) -> bool:
+        """True, gdy autko ukończyło już pełny dystans wyścigu."""
+        return object_id in self._finish_times
+
+    def finish_order(self) -> list[str]:
+        return list(self._finish_order)
+
+    def on_lap_completed(self, timer: SessionTimer, object_id: str) -> RaceOutcome | None:
+        """Wywoływane po zaliczeniu okrążenia; zwraca wynik, gdy wyścig się kończy."""
+        if not self.enabled or self.outcome is not None:
+            return None
+        stats = timer.stats.get(object_id)
+        if stats is None or object_id in self._finish_times:
+            return None
+        if stats.lap_count < self.target_laps:
+            return None
+
+        finish_lap = stats.laps[self.target_laps - 1]
+        self._finish_order.append(object_id)
+        self._finish_times[object_id] = finish_lap.total_time
+
+        if self.mode == RACE_MODE_FIRST_TO_FINISH:
+            return self._build_outcome(timer, auto=True)
+        if all(car_id in self._finish_times for car_id, _name in self._cars):
+            return self._build_outcome(timer, auto=True)
+        return None
+
+    def finish_manually(self, timer: SessionTimer) -> RaceOutcome:
+        """Kończy wyścig ręcznie (zwycięzcą może zostać tylko autko z pełnym dystansem)."""
+        if self.outcome is not None:
+            return self.outcome
+        return self._build_outcome(timer, auto=False)
+
+    def leader_summary(self, timer: SessionTimer) -> str:
+        """Krótki opis aktualnego lidera do banera w interfejsie."""
+        items: list[tuple[str, CarStats]] = []
+        for object_id, _name in self._cars:
+            stats = timer.stats.get(object_id)
+            if stats is not None:
+                items.append((object_id, stats))
+        if not items:
+            return "brak autek"
+
+        if self.mode == RACE_MODE_FIRST_TO_FINISH:
+            object_id, stats = min(
+                items,
+                key=lambda item: (
+                    -item[1].lap_count,
+                    item[1].total_time if item[1].total_time is not None else float("inf"),
+                    self._car_order.get(item[0], 0),
+                ),
+            )
+            if stats.lap_count <= 0:
+                return "jeszcze bez ukończonego okrążenia"
+            laps = min(stats.lap_count, self.target_laps)
+            return f"prowadzi {stats.name} ({laps}/{self.target_laps} okr.)"
+
+        with_laps = [
+            (object_id, stats)
+            for object_id, stats in items
+            if stats.best_lap_time is not None
+        ]
+        if not with_laps:
+            return "brak ukończonych okrążeń"
+        object_id, stats = min(
+            with_laps,
+            key=lambda item: (
+                item[1].best_lap_time if item[1].best_lap_time is not None else float("inf"),
+                item[1].total_time if item[1].total_time is not None else float("inf"),
+                self._car_order.get(item[0], 0),
+            ),
+        )
+        return f"najlepsze okrążenie: {stats.name} {format_time(stats.best_lap_time)}"
+
+    def _unfinished_sort_key(self, timer: SessionTimer, object_id: str) -> tuple:
+        stats = timer.stats.get(object_id)
+        if stats is None:
+            return (0, float("inf"), float("inf"), self._car_order.get(object_id, 0))
+        return (
+            -stats.lap_count,
+            stats.total_time if stats.total_time is not None else float("inf"),
+            stats.best_lap_time if stats.best_lap_time is not None else float("inf"),
+            self._car_order.get(object_id, 0),
+        )
+
+    def _build_outcome(self, timer: SessionTimer, auto: bool) -> RaceOutcome:
+        finish_order_index = {car_id: index for index, car_id in enumerate(self._finish_order)}
+        winner_id: str | None = None
+        winning_time: float | None = None
+
+        if self.mode == RACE_MODE_FIRST_TO_FINISH:
+            if self._finish_order:
+                winner_id = self._finish_order[0]
+        else:
+            finishers = [car_id for car_id in self._finish_order if car_id in self._finish_times]
+            if finishers:
+                def best_lap_key(car_id: str) -> tuple:
+                    stats = timer.stats.get(car_id)
+                    best = stats.best_lap_time if stats is not None else None
+                    return (
+                        best if best is not None else float("inf"),
+                        self._finish_times.get(car_id, float("inf")),
+                        finish_order_index.get(car_id, 0),
+                    )
+
+                winner_id = min(finishers, key=best_lap_key)
+
+        if winner_id is not None:
+            if self.mode == RACE_MODE_FIRST_TO_FINISH:
+                winning_time = self._finish_times.get(winner_id)
+            else:
+                winner_stats = timer.stats.get(winner_id)
+                winning_time = winner_stats.best_lap_time if winner_stats is not None else None
+
+        finished_order = list(self._finish_order)
+        if self.mode == RACE_MODE_BEST_LAP and finished_order:
+            finished_order.sort(
+                key=lambda car_id: (
+                    timer.stats[car_id].best_lap_time
+                    if car_id in timer.stats and timer.stats[car_id].best_lap_time is not None
+                    else float("inf"),
+                    self._finish_times.get(car_id, float("inf")),
+                    finish_order_index.get(car_id, 0),
+                )
+            )
+        unfinished_order = [
+            car_id for car_id, _name in self._cars if car_id not in self._finish_times
+        ]
+        unfinished_order.sort(key=lambda car_id: self._unfinished_sort_key(timer, car_id))
+
+        standings: list[RaceStanding] = []
+        for car_id in finished_order + unfinished_order:
+            stats = timer.stats.get(car_id)
+            name = stats.name if stats is not None else self._names.get(car_id, car_id)
+            raw_laps = stats.lap_count if stats is not None else 0
+            finished = car_id in self._finish_times
+            standings.append(
+                RaceStanding(
+                    object_id=car_id,
+                    name=name,
+                    lap_count=min(raw_laps, self.target_laps),
+                    target_laps=self.target_laps,
+                    finished=finished,
+                    total_time=(
+                        self._finish_times.get(car_id)
+                        if finished
+                        else (stats.total_time if stats is not None else None)
+                    ),
+                    finish_time=self._finish_times.get(car_id),
+                    best_lap=stats.best_lap_time if stats is not None else None,
+                    winner=(car_id == winner_id),
+                )
+            )
+
+        winner_name: str | None = None
+        if winner_id is not None:
+            winner_standing = next(
+                (standing for standing in standings if standing.object_id == winner_id),
+                None,
+            )
+            winner_name = (
+                winner_standing.name
+                if winner_standing is not None
+                else self._names.get(winner_id, winner_id)
+            )
+            if self.mode == RACE_MODE_FIRST_TO_FINISH:
+                message = (
+                    f"{winner_name} wygrywa: {self.target_laps} okr. "
+                    f"w czasie {format_time(winning_time)}"
+                )
+            else:
+                message = (
+                    f"{winner_name} wygrywa najlepszym okrążeniem "
+                    f"{format_time(winning_time)} ({self.target_laps} okr.)"
+                )
+        else:
+            message = (
+                f"Brak zwycięzcy - żadne autko nie ukończyło {self.target_laps} okr."
+            )
+
+        outcome = RaceOutcome(
+            mode=self.mode,
+            target_laps=self.target_laps,
+            auto=auto,
+            completed=winner_id is not None,
+            winner_id=winner_id,
+            winner_name=winner_name,
+            winning_time=winning_time,
+            message=message,
+            standings=standings,
+        )
+        self.outcome = outcome
+        return outcome
 
 
 class ZoneCrossingTracker:

@@ -11,7 +11,11 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
 
-PROFILE_VERSION = 1
+PROFILE_VERSION = 2
+
+RACE_MODE_FIRST_TO_FINISH = "first_to_finish"
+RACE_MODE_BEST_LAP = "best_lap"
+RACE_MODES = (RACE_MODE_FIRST_TO_FINISH, RACE_MODE_BEST_LAP)
 
 
 def clamp(value: float, low: float, high: float) -> float:
@@ -31,6 +35,17 @@ def _safe_int(data: dict[str, Any], key: str, default: int) -> int:
         return int(round(float(data.get(key, default))))
     except (TypeError, ValueError):
         return int(default)
+
+
+def _safe_bool(data: dict[str, Any], key: str, default: bool) -> bool:
+    value = data.get(key, default)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "tak", "yes", "on")
+    return bool(default)
 
 
 def _is_valid_object_id(value: Any) -> bool:
@@ -256,6 +271,47 @@ class TimingSettings:
 
 
 @dataclass
+class RaceSettings:
+    """Ustawienia wyścigu: dystans i sposób wyłonienia zwycięzcy."""
+
+    enabled: bool = False
+    laps: int = 20
+    mode: str = RACE_MODE_FIRST_TO_FINISH
+
+    def normalized(self) -> "RaceSettings":
+        try:
+            laps = int(round(float(self.laps)))
+        except (TypeError, ValueError):
+            laps = 20
+        return RaceSettings(
+            enabled=bool(self.enabled),
+            laps=int(clamp(laps, 1, 999)),
+            mode=self.mode if self.mode in RACE_MODES else RACE_MODE_FIRST_TO_FINISH,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        settings = self.normalized()
+        return {
+            "enabled": settings.enabled,
+            "laps": settings.laps,
+            "mode": settings.mode,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "RaceSettings":
+        if not isinstance(data, dict):
+            return cls()
+        mode = data.get("mode", RACE_MODE_FIRST_TO_FINISH)
+        if not isinstance(mode, str) or mode not in RACE_MODES:
+            mode = RACE_MODE_FIRST_TO_FINISH
+        return cls(
+            enabled=_safe_bool(data, "enabled", False),
+            laps=_safe_int(data, "laps", 20),
+            mode=mode,
+        ).normalized()
+
+
+@dataclass
 class Profile:
     """Profil sesji: autka, kolory, strefa, ustawienia i wybrana kamera."""
 
@@ -265,6 +321,7 @@ class Profile:
     objects: list[TrackedObject] = field(default_factory=list)
     detection: DetectionSettings = field(default_factory=DetectionSettings)
     timing: TimingSettings = field(default_factory=TimingSettings)
+    race: RaceSettings = field(default_factory=RaceSettings)
     saved_at: str = ""
 
     def get_object(self, object_id: str) -> TrackedObject | None:
@@ -281,6 +338,7 @@ class Profile:
             "objects": [obj.to_dict() for obj in self.objects],
             "detection": self.detection.to_dict(),
             "timing": self.timing.to_dict(),
+            "race": self.race.to_dict(),
             "saved_at": self.saved_at,
         }
 
@@ -320,5 +378,6 @@ class Profile:
             objects=objects,
             detection=DetectionSettings.from_dict(data.get("detection")),
             timing=TimingSettings.from_dict(data.get("timing")),
+            race=RaceSettings.from_dict(data.get("race")),
             saved_at=str(data.get("saved_at", "")),
         )

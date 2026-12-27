@@ -18,10 +18,13 @@ from tkinter import messagebox, simpledialog, ttk
 from .camera import CameraSnapshot, CameraStream, enumerate_cameras
 from .colors import ColorTracker, Detection, build_color_sample, suggest_color_name
 from .models import (
+    RACE_MODE_BEST_LAP,
+    RACE_MODE_FIRST_TO_FINISH,
     ActivationZone,
     ColorSample,
     DetectionSettings,
     Profile,
+    RaceSettings,
     TimingSettings,
     TrackedObject,
     clamp,
@@ -35,7 +38,15 @@ from .storage import (
     profile_path,
     save_profile,
 )
-from .timing import SessionState, SessionTimer, ZoneCrossingTracker, format_time
+from .timing import (
+    RACE_MODE_LABELS,
+    RaceController,
+    RaceOutcome,
+    SessionState,
+    SessionTimer,
+    ZoneCrossingTracker,
+    format_time,
+)
 
 DASH = "--:--.---"
 
@@ -122,7 +133,8 @@ class CameraLapApp:
         self._scan_in_progress = False
         self._scan_result: dict | None = None
 
-        # Sesja i profil
+        # Sesja, wyścig i profil
+        self.race_controller: RaceController | None = None
         self.logger: SessionLogger | None = None
         self._last_log_path: Path | None = None
         self._last_results_update = 0.0
@@ -163,7 +175,7 @@ class CameraLapApp:
     def _configure_style_and_fonts(self) -> None:
         self.root.title("Camera Lap - licznik okrążeń RC")
         self.root.geometry("1280x740")
-        self.root.minsize(1060, 700)
+        self.root.minsize(1060, 720)
         self.root.configure(bg=BG)
 
         style = ttk.Style(self.root)
@@ -248,6 +260,9 @@ class CameraLapApp:
             foreground=[("selected", "#0f172a")],
         )
         style.configure("Horizontal.TScale", background=BG)
+        style.configure("TCheckbutton", background=BG, font=self._font_normal)
+        style.configure("TRadiobutton", background=BG, font=self._font_normal)
+        style.configure("TSpinbox", fieldbackground="#ffffff", foreground=TEXT)
 
     def _build_ui(self) -> None:
         self.session_clock_var = tk.StringVar(value="Czas sesji: 00:00.000")
@@ -256,6 +271,7 @@ class CameraLapApp:
         self.camera_info_var = tk.StringVar(value="Kamera: nie podłączono")
         self.zone_info_var = tk.StringVar(value="")
         self.results_summary_var = tk.StringVar(value="")
+        self.race_banner_var = tk.StringVar(value="")
         self.file_info_var = tk.StringVar(value=f"Katalog: {self.output_dir}")
 
         self.root.columnconfigure(0, weight=1)
@@ -391,13 +407,16 @@ class CameraLapApp:
 
         self.tab_objects = ttk.Frame(self.notebook, padding=10)
         self.tab_zone = ttk.Frame(self.notebook, padding=10)
+        self.tab_race = ttk.Frame(self.notebook, padding=10)
         self.tab_settings = ttk.Frame(self.notebook, padding=10)
         self.notebook.add(self.tab_objects, text="Autka i kolory")
         self.notebook.add(self.tab_zone, text="Strefa start/meta")
+        self.notebook.add(self.tab_race, text="Wyścig")
         self.notebook.add(self.tab_settings, text="Ustawienia")
 
         self._build_objects_tab()
         self._build_zone_tab()
+        self._build_race_tab()
         self._build_settings_tab()
 
     def _build_results_panel(self, parent: ttk.Frame) -> None:
@@ -419,8 +438,23 @@ class CameraLapApp:
             style="Muted.TLabel",
         ).grid(row=0, column=1, sticky="e")
 
+        self.race_banner = tk.Label(
+            results,
+            textvariable=self.race_banner_var,
+            anchor="w",
+            justify="left",
+            padx=8,
+            pady=4,
+            font=self._font_bold,
+            bg="#e2e8f0",
+            fg="#334155",
+            wraplength=430,
+        )
+        self.race_banner.grid(row=1, column=0, sticky="ew", pady=(5, 0))
+        self.race_banner.grid_remove()
+
         tree_frame = ttk.Frame(results)
-        tree_frame.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        tree_frame.grid(row=2, column=0, sticky="ew", pady=(6, 0))
         tree_frame.columnconfigure(0, weight=1)
 
         columns = ("car", "laps", "last", "best", "current", "total")
@@ -428,16 +462,16 @@ class CameraLapApp:
             tree_frame,
             columns=columns,
             show="headings",
-            height=5,
+            height=4,
             selectmode="none",
         )
         headings = (
-            ("car", "Auto", 94, "w", True),
-            ("laps", "Okr.", 36, "center", False),
-            ("last", "Ostatnie", 68, "center", False),
-            ("best", "Najlepsze", 72, "center", False),
-            ("current", "Aktualne", 72, "center", False),
-            ("total", "Łącznie", 72, "center", False),
+            ("car", "Auto", 88, "w", True),
+            ("laps", "Okr.", 44, "center", False),
+            ("last", "Ostatnie", 66, "center", False),
+            ("best", "Najlepsze", 70, "center", False),
+            ("current", "Aktualne", 70, "center", False),
+            ("total", "Łącznie", 70, "center", False),
         )
         for key, text, width, anchor, stretch in headings:
             self.results_tree.heading(key, text=text, anchor=anchor)
@@ -617,6 +651,170 @@ class CameraLapApp:
             justify="left",
         ).grid(row=4, column=0, sticky="ew", pady=(8, 0))
 
+    def _build_race_tab(self) -> None:
+        tab = self.tab_race
+        tab.columnconfigure(0, weight=1)
+
+        race = self.profile.race.normalized()
+        self.race_enabled_var = tk.BooleanVar(value=race.enabled)
+        self.race_laps_var = tk.StringVar(value=str(race.laps))
+        self.race_mode_var = tk.StringVar(value=race.mode)
+        self.race_info_var = tk.StringVar(value="")
+
+        self.race_enabled_check = ttk.Checkbutton(
+            tab,
+            text="Włącz tryb wyścigu",
+            variable=self.race_enabled_var,
+            command=self._on_race_enabled_changed,
+        )
+        self.race_enabled_check.grid(row=0, column=0, sticky="w")
+
+        laps_row = ttk.Frame(tab)
+        laps_row.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        ttk.Label(laps_row, text="Liczba okrążeń wyścigu:").grid(row=0, column=0, sticky="w")
+        self.race_laps_spin = ttk.Spinbox(
+            laps_row,
+            from_=1,
+            to=999,
+            increment=1,
+            width=6,
+            textvariable=self.race_laps_var,
+        )
+        self.race_laps_spin.grid(row=0, column=1, sticky="w", padx=(8, 0))
+        self.race_laps_var.trace_add("write", self._on_race_laps_text_changed)
+        self.race_laps_spin.bind("<FocusOut>", self._on_race_laps_focus_out)
+        self.race_laps_spin.bind("<Return>", self._on_race_laps_focus_out)
+
+        self.race_mode_first_radio = ttk.Radiobutton(
+            tab,
+            text="Kto pierwszy",
+            value=RACE_MODE_FIRST_TO_FINISH,
+            variable=self.race_mode_var,
+            command=self._on_race_mode_changed,
+        )
+        self.race_mode_first_radio.grid(row=2, column=0, sticky="w", pady=(10, 0))
+        ttk.Label(
+            tab,
+            text=(
+                "Pierwsze autko, które ukończy dystans, wygrywa. "
+                "Sesja kończy się automatycznie."
+            ),
+            style="Muted.TLabel",
+            wraplength=420,
+            justify="left",
+        ).grid(row=3, column=0, sticky="ew", padx=(22, 0))
+
+        self.race_mode_best_radio = ttk.Radiobutton(
+            tab,
+            text="Najlepszy czas",
+            value=RACE_MODE_BEST_LAP,
+            variable=self.race_mode_var,
+            command=self._on_race_mode_changed,
+        )
+        self.race_mode_best_radio.grid(row=4, column=0, sticky="w", pady=(6, 0))
+        ttk.Label(
+            tab,
+            text=(
+                "Wszystkie autka kończą dystans. Wygrywa najkrótsze pojedyncze "
+                "okrążenie (koniec automatyczny po ukończeniu dystansu)."
+            ),
+            style="Muted.TLabel",
+            wraplength=420,
+            justify="left",
+        ).grid(row=5, column=0, sticky="ew", padx=(22, 0))
+
+        self.race_info_label = ttk.Label(
+            tab,
+            textvariable=self.race_info_var,
+            font=self._font_bold,
+            wraplength=440,
+            justify="left",
+        )
+        self.race_info_label.grid(row=6, column=0, sticky="ew", pady=(8, 0))
+
+        ttk.Label(
+            tab,
+            text="Ustawienia wyścigu można zmieniać przed startem sesji.",
+            style="Muted.TLabel",
+            wraplength=440,
+            justify="left",
+        ).grid(row=7, column=0, sticky="ew", pady=(4, 0))
+
+    def _on_race_enabled_changed(self) -> None:
+        if self.timer.is_active:
+            self._sync_race_controls_from_profile()
+            return
+        self.profile.race.enabled = bool(self.race_enabled_var.get())
+        self._on_race_settings_changed()
+
+    def _on_race_mode_changed(self) -> None:
+        if self.timer.is_active:
+            self._sync_race_controls_from_profile()
+            return
+        self.profile.race.mode = self.race_mode_var.get()
+        self._on_race_settings_changed()
+
+    def _on_race_laps_text_changed(self, *_args) -> None:
+        if self._loading_controls or self.timer.is_active:
+            return
+        text = self.race_laps_var.get().strip()
+        if not text.isdigit():
+            return
+        laps = int(text)
+        if 1 <= laps <= 999:
+            self.profile.race.laps = laps
+            self._on_race_settings_changed()
+
+    def _on_race_laps_focus_out(self, _event=None) -> None:
+        if self.timer.is_active:
+            return
+        self.profile.race = self.profile.race.normalized()
+        self._loading_controls = True
+        try:
+            self.race_laps_var.set(str(self.profile.race.laps))
+        finally:
+            self._loading_controls = False
+        self._on_race_settings_changed()
+
+    def _on_race_settings_changed(self) -> None:
+        if self.timer.is_active:
+            self._sync_race_controls_from_profile()
+            return
+        self.profile.race = self.profile.race.normalized()
+        self.race_controller = None
+        self._update_race_info()
+        self._update_action_states()
+        self._refresh_results_table(force=True)
+        self._schedule_profile_save()
+
+    def _sync_race_controls_from_profile(self) -> None:
+        race = self.profile.race.normalized()
+        self.profile.race = race
+        self._loading_controls = True
+        try:
+            self.race_enabled_var.set(race.enabled)
+            self.race_laps_var.set(str(race.laps))
+            self.race_mode_var.set(race.mode)
+        finally:
+            self._loading_controls = False
+        self._update_race_info()
+
+    def _update_race_info(self) -> None:
+        race = self.profile.race.normalized()
+        if race.enabled:
+            laps_text = (
+                f"{race.laps} "
+                f"{_plural_pl(race.laps, 'okrążenie', 'okrążenia', 'okrążeń')}"
+            )
+            mode_label = RACE_MODE_LABELS.get(race.mode, race.mode)
+            self.race_info_var.set(
+                f"Aktywny wyścig: {laps_text}, tryb: {mode_label}."
+            )
+        else:
+            self.race_info_var.set(
+                "Tryb wyścigu wyłączony - sesja trwa do ręcznego zakończenia."
+            )
+
     def _build_settings_tab(self) -> None:
         tab = self.tab_settings
         tab.columnconfigure(0, weight=1)
@@ -766,6 +964,7 @@ class CameraLapApp:
 
     def _populate_from_profile(self) -> None:
         self._sync_scales_from_profile()
+        self._sync_race_controls_from_profile()
         self.timer.min_lap_time = self.profile.timing.min_lap_time
         self.timer.set_objects(self.profile.objects)
         self._refresh_objects_tree()
@@ -1132,7 +1331,11 @@ class CameraLapApp:
             if self._suppress_crossings_once:
                 entries = []
                 self._suppress_crossings_once = False
+            race_outcome: RaceOutcome | None = None
             for object_id in entries:
+                if self.race_controller is not None and self.race_controller.is_finished(object_id):
+                    # Autko ukończyło już dystans wyścigu - nie licz dalszych okrążeń.
+                    continue
                 record = self.timer.register_crossing(object_id)
                 if record is None:
                     continue
@@ -1145,6 +1348,13 @@ class CameraLapApp:
                     f"czas {format_time(record.lap_time)}",
                     "ok",
                 )
+                if self.race_controller is not None and self.race_controller.enabled:
+                    race_outcome = self.race_controller.on_lap_completed(
+                        self.timer, object_id
+                    )
+                    if race_outcome is not None:
+                        self._finish_session(race_outcome=race_outcome)
+                        break
                 self._refresh_results_table(force=True)
 
         self._render_display()
@@ -1891,6 +2101,7 @@ class CameraLapApp:
             return
 
         obj = TrackedObject(name=name)
+        self.race_controller = None
         self.profile.objects.append(obj)
         self.tracker.reset()
         self.timer.set_objects(self.profile.objects)
@@ -1944,6 +2155,7 @@ class CameraLapApp:
             return
 
         obj.name = new_name
+        self.race_controller = None
         self.timer.set_objects(self.profile.objects)
         self._refresh_objects_tree(select=f"obj:{obj.id}")
         self._rebuild_results_tree()
@@ -2002,6 +2214,7 @@ class CameraLapApp:
             message = f"Usunięto autko „{obj.name}”."
             object_kept = False
 
+        self.race_controller = None
         self.tracker.reset()
         self.timer.set_objects(self.profile.objects)
         self._refresh_objects_tree(select=f"obj:{obj.id}" if object_kept else None)
@@ -2059,6 +2272,8 @@ class CameraLapApp:
         if self._frozen:
             self._set_frozen(False)
 
+        race_settings = self.profile.race.normalized()
+        self.profile.race = race_settings
         self.timer.set_objects(self.profile.objects)
         self.timer.min_lap_time = self.profile.timing.min_lap_time
         self.zone_tracker.reset()
@@ -2078,8 +2293,20 @@ class CameraLapApp:
             messagebox.showerror("Nie można zapisać sesji", str(exc), parent=self.root)
             return
 
+        self.race_controller = (
+            RaceController(self.profile.objects, race_settings)
+            if race_settings.enabled
+            else None
+        )
         self.timer.start(started_wall)
         logger.log_note(started_wall, 0.0, "START SESJI")
+        if self.race_controller is not None:
+            mode_label = RACE_MODE_LABELS.get(race_settings.mode, race_settings.mode)
+            logger.log_note(
+                started_wall,
+                0.0,
+                f"WYŚCIG | {race_settings.laps} okr. | tryb: {mode_label}",
+            )
         self.logger = logger
         self._last_log_path = log_path
         self._set_file_info(log_path)
@@ -2088,7 +2315,15 @@ class CameraLapApp:
         self._update_session_labels()
         self._update_action_states()
         self._save_profile_now()
-        self.set_status(f"Sesja rozpoczęta. Raport: {log_path.name}", "ok")
+        if self.race_controller is not None:
+            mode_label = RACE_MODE_LABELS.get(race_settings.mode, race_settings.mode)
+            self.set_status(
+                f"Wyścig rozpoczęty ({race_settings.laps} okr., {mode_label}). "
+                f"Raport: {log_path.name}",
+                "ok",
+            )
+        else:
+            self.set_status(f"Sesja rozpoczęta. Raport: {log_path.name}", "ok")
 
     def _toggle_pause(self) -> None:
         if self.timer.state == SessionState.RUNNING:
@@ -2119,20 +2354,37 @@ class CameraLapApp:
     def _stop_session(self) -> None:
         if not self.timer.is_active:
             return
+        race_active = self.race_controller is not None and self.race_controller.enabled
+        question = (
+            "Zakończyć bieżący wyścig i zapisać raport z podsumowaniem?"
+            if race_active
+            else "Zakończyć bieżącą sesję i zapisać raport z podsumowaniem?"
+        )
         if not messagebox.askyesno(
-            "Zakończenie sesji",
-            "Zakończyć bieżącą sesję i zapisać raport z podsumowaniem?",
+            "Zakończenie wyścigu" if race_active else "Zakończenie sesji",
+            question,
             parent=self.root,
         ):
             return
         self._finish_session()
 
-    def _finish_session(self) -> None:
+    def _finish_session(self, race_outcome: RaceOutcome | None = None) -> None:
         if not self.timer.is_active:
             return
         end_wall = datetime.now()
         total = self.timer.stop(end_wall)
         self._suppress_crossings_once = False
+
+        outcome = race_outcome
+        if (
+            outcome is None
+            and self.race_controller is not None
+            and self.race_controller.enabled
+        ):
+            outcome = self.race_controller.outcome or self.race_controller.finish_manually(
+                self.timer
+            )
+            self.race_controller.outcome = outcome
 
         if self.logger is not None:
             self.logger.log_note(
@@ -2140,14 +2392,31 @@ class CameraLapApp:
                 total,
                 f"ZAKOŃCZENIE SESJI | Czas sesji: {format_time(total)}",
             )
-            self.logger.write_summary(self.timer, end_wall)
+            if outcome is not None:
+                kind = "automatyczny" if outcome.auto else "ręczny"
+                self.logger.log_note(
+                    end_wall,
+                    total,
+                    f"KONIEC WYŚCIGU ({kind}) | {outcome.message}",
+                )
+            self.logger.write_summary(self.timer, end_wall, race_outcome=outcome)
             self.logger.close()
             self.logger = None
 
         self._update_session_labels()
         self._update_action_states()
         self._refresh_results_table(force=True)
-        if self._last_log_path is not None:
+        if outcome is not None:
+            kind = "ok" if outcome.completed else "warn"
+            if self._last_log_path is not None:
+                self._set_file_info(self._last_log_path)
+                self.set_status(
+                    f"{outcome.message} Raport: {self._last_log_path.name}",
+                    kind,
+                )
+            else:
+                self.set_status(outcome.message, kind)
+        elif self._last_log_path is not None:
             self._set_file_info(self._last_log_path)
             self.set_status(
                 f"Sesja zakończona. Zapisano raport: {self._last_log_path.name}",
@@ -2177,16 +2446,69 @@ class CameraLapApp:
         self.state_label.configure(foreground=color)
         self.pause_btn.configure(text="Wznów" if state == SessionState.PAUSED else "Pauza")
 
+    def _race_target_for_table(self) -> int | None:
+        if self.race_controller is not None and self.race_controller.enabled:
+            return self.race_controller.target_laps
+        race = self.profile.race.normalized()
+        if race.enabled and self.timer.state in (
+            SessionState.IDLE,
+            SessionState.RUNNING,
+            SessionState.PAUSED,
+        ):
+            return race.laps
+        return None
+
+    def _update_race_banner(self) -> None:
+        if not hasattr(self, "race_banner"):
+            return
+        state = self.timer.state
+        controller = self.race_controller
+        race = self.profile.race.normalized()
+
+        if controller is not None and controller.enabled:
+            if controller.outcome is not None:
+                outcome = controller.outcome
+                self.race_banner_var.set(outcome.message)
+                if outcome.completed:
+                    self.race_banner.configure(bg="#fef3c7", fg="#854d0e")
+                else:
+                    self.race_banner.configure(bg="#f1f5f9", fg="#475569")
+                self.race_banner.grid()
+                return
+
+            mode_label = RACE_MODE_LABELS.get(controller.mode, controller.mode)
+            leader = controller.leader_summary(self.timer)
+            text = (
+                f"Wyścig: {controller.target_laps} okr. | {mode_label} | {leader}"
+            )
+            if state == SessionState.PAUSED:
+                text += " (pauza)"
+            self.race_banner_var.set(text)
+            self.race_banner.configure(bg="#dbeafe", fg="#1e3a8a")
+            self.race_banner.grid()
+            return
+
+        if race.enabled and state == SessionState.IDLE:
+            mode_label = RACE_MODE_LABELS.get(race.mode, race.mode)
+            self.race_banner_var.set(f"Wyścig: {race.laps} okr. | {mode_label}")
+            self.race_banner.configure(bg="#e2e8f0", fg="#334155")
+            self.race_banner.grid()
+            return
+
+        self.race_banner.grid_remove()
+
     def _rebuild_results_tree(self) -> None:
         for iid in self.results_tree.get_children():
             self.results_tree.delete(iid)
+        target_laps = self._race_target_for_table()
         for index, obj in enumerate(self.profile.objects):
             tag = "even" if index % 2 == 0 else "odd"
+            lap_text = f"0/{target_laps}" if target_laps is not None else "0"
             self.results_tree.insert(
                 "",
                 "end",
                 iid=f"res_{obj.id}",
-                values=(obj.name, "0", DASH, DASH, DASH, DASH),
+                values=(obj.name, lap_text, DASH, DASH, DASH, DASH),
                 tags=(tag,),
             )
         count = len(self.profile.objects)
@@ -2205,6 +2527,7 @@ class CameraLapApp:
             return
         self._last_results_update = now
 
+        target_laps = self._race_target_for_table()
         snapshots = {snap.object_id: snap for snap in self.timer.snapshot()}
         for index, obj in enumerate(self.profile.objects):
             iid = f"res_{obj.id}"
@@ -2212,19 +2535,36 @@ class CameraLapApp:
                 continue
             snap = snapshots.get(obj.id)
             if snap is None:
-                values = (obj.name, "0", DASH, DASH, DASH, DASH)
+                lap_text = f"0/{target_laps}" if target_laps is not None else "0"
+                values = (obj.name, lap_text, DASH, DASH, DASH, DASH)
             else:
+                lap_text = (
+                    f"{snap.lap_count}/{target_laps}"
+                    if target_laps is not None
+                    else str(snap.lap_count)
+                )
+                race_finished = (
+                    self.race_controller is not None
+                    and self.race_controller.is_finished(obj.id)
+                )
+                current_text = (
+                    DASH
+                    if race_finished or snap.current_lap is None
+                    else format_time(snap.current_lap)
+                )
                 values = (
                     snap.name,
-                    str(snap.lap_count),
+                    lap_text,
                     format_time(snap.last_lap),
                     format_time(snap.best_lap),
-                    format_time(snap.current_lap) if snap.current_lap is not None else DASH,
+                    current_text,
                     format_time(snap.total_time),
                 )
             current = self.results_tree.item(iid, "values")
             if tuple(str(value) for value in current) != tuple(str(value) for value in values):
                 self.results_tree.item(iid, values=values)
+
+        self._update_race_banner()
 
     # ------------------------------------------------------------------
     # Stany kontrolek, pasek statusu, zapis profilu
@@ -2286,6 +2626,14 @@ class CameraLapApp:
         for scale, *_rest in self._scale_widgets.values():
             scale.state(scale_state)
         self.reset_settings_btn.configure(state="normal" if edit_ok else "disabled")
+
+        if hasattr(self, "race_enabled_check"):
+            race_enabled = self.profile.race.normalized().enabled
+            self.race_enabled_check.configure(state="normal" if edit_ok else "disabled")
+            race_detail_state = "normal" if edit_ok and race_enabled else "disabled"
+            self.race_laps_spin.configure(state=race_detail_state)
+            self.race_mode_first_radio.configure(state=race_detail_state)
+            self.race_mode_best_radio.configure(state=race_detail_state)
 
         if selecting:
             self.mode_cancel_btn.grid()
