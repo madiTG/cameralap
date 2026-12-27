@@ -47,11 +47,13 @@ from .storage import (
 )
 from .timing import (
     RACE_MODE_LABELS,
+    DirectionLock,
     RaceController,
     RaceOutcome,
     SessionState,
     SessionTimer,
     ZoneCrossingTracker,
+    ZoneEntry,
     format_time,
 )
 
@@ -163,6 +165,9 @@ class CameraLapApp:
         self._countdown_step = 0
         self._countdown_after_id: str | None = None
         self._start_flash_until = 0.0
+
+        # Blokada kierunku przejazdu (ustalana po pierwszym przejściu)
+        self.direction_lock = DirectionLock(enabled=False)
 
         self._scale_widgets: dict[str, tuple] = {}
 
@@ -287,6 +292,7 @@ class CameraLapApp:
         self.status_var = tk.StringVar(value="Gotowe.")
         self.camera_info_var = tk.StringVar(value="Kamera: nie podłączono")
         self.zone_info_var = tk.StringVar(value="")
+        self.direction_info_var = tk.StringVar(value="")
         self.results_summary_var = tk.StringVar(value="")
         self.race_banner_var = tk.StringVar(value="")
         self.file_info_var = tk.StringVar(value=f"Katalog: {self.output_dir}")
@@ -645,28 +651,34 @@ class CameraLapApp:
             justify="left",
         ).grid(row=2, column=0, sticky="ew", pady=(14, 0))
 
-        ttk.Label(
+        self.direction_info_label = ttk.Label(
             tab,
-            text=(
-                "Jak zaznaczyć: kliknij „Zaznacz strefę”, a następnie przeciągnij "
-                "myszką prostokąt na podglądzie. Obraz zatrzyma się automatycznie. "
-                "Po zaznaczeniu kliknij „Wznów obraz” (możesz też od razu rozpocząć sesję)."
-            ),
-            style="Muted.TLabel",
+            textvariable=self.direction_info_var,
+            font=self._font_bold,
             wraplength=440,
             justify="left",
-        ).grid(row=3, column=0, sticky="ew", pady=(12, 0))
+        )
+        self.direction_info_label.grid(row=3, column=0, sticky="ew", pady=(8, 0))
 
         ttk.Label(
             tab,
             text=(
-                "Minimalny czas między okrążeniami oraz czułość wykrywania kolorów "
-                "znajdziesz w zakładce „Ustawienia”."
+                "Jak zaznaczyć: kliknij „Zaznacz strefę” i przeciągnij prostokąt "
+                "wzdłuż linii start/meta. Obraz zatrzyma się automatycznie; wróć "
+                "przyciskiem „Wznów obraz”."
             ),
             style="Muted.TLabel",
             wraplength=440,
             justify="left",
-        ).grid(row=4, column=0, sticky="ew", pady=(8, 0))
+        ).grid(row=4, column=0, sticky="ew", pady=(10, 0))
+
+        ttk.Label(
+            tab,
+            text="Grace period i czułość wykrywania ustawisz w zakładce „Ustawienia”.",
+            style="Muted.TLabel",
+            wraplength=440,
+            justify="left",
+        ).grid(row=5, column=0, sticky="ew", pady=(6, 0))
 
     def _build_race_tab(self) -> None:
         tab = self.tab_race
@@ -677,6 +689,9 @@ class CameraLapApp:
         self.race_laps_var = tk.StringVar(value=str(race.laps))
         self.race_mode_var = tk.StringVar(value=race.mode)
         self.starter_enabled_var = tk.BooleanVar(value=race.starter_enabled)
+        self.direction_lock_enabled_var = tk.BooleanVar(
+            value=race.direction_lock_enabled
+        )
         self.race_info_var = tk.StringVar(value="")
 
         self.race_enabled_check = ttk.Checkbutton(
@@ -710,7 +725,7 @@ class CameraLapApp:
             variable=self.race_mode_var,
             command=self._on_race_mode_changed,
         )
-        self.race_mode_first_radio.grid(row=2, column=0, sticky="w", pady=(10, 0))
+        self.race_mode_first_radio.grid(row=2, column=0, sticky="w", pady=(6, 0))
         ttk.Label(
             tab,
             text=(
@@ -747,7 +762,15 @@ class CameraLapApp:
             variable=self.starter_enabled_var,
             command=self._on_starter_enabled_changed,
         )
-        self.starter_enabled_check.grid(row=6, column=0, sticky="w", pady=(10, 0))
+        self.starter_enabled_check.grid(row=6, column=0, sticky="w", pady=(4, 0))
+
+        self.direction_lock_check = ttk.Checkbutton(
+            tab,
+            text="Blokada kierunku przejazdu (auto po 1. przejściu)",
+            variable=self.direction_lock_enabled_var,
+            command=self._on_direction_lock_enabled_changed,
+        )
+        self.direction_lock_check.grid(row=7, column=0, sticky="w", pady=(4, 0))
 
         self.race_info_label = ttk.Label(
             tab,
@@ -756,7 +779,7 @@ class CameraLapApp:
             wraplength=440,
             justify="left",
         )
-        self.race_info_label.grid(row=7, column=0, sticky="ew", pady=(6, 0))
+        self.race_info_label.grid(row=8, column=0, sticky="ew", pady=(4, 0))
 
     def _race_locked(self) -> bool:
         return self.timer.is_active or self._countdown_active
@@ -780,6 +803,15 @@ class CameraLapApp:
             self._sync_race_controls_from_profile()
             return
         self.profile.race.starter_enabled = bool(self.starter_enabled_var.get())
+        self._on_race_settings_changed()
+
+    def _on_direction_lock_enabled_changed(self) -> None:
+        if self._race_locked():
+            self._sync_race_controls_from_profile()
+            return
+        self.profile.race.direction_lock_enabled = bool(
+            self.direction_lock_enabled_var.get()
+        )
         self._on_race_settings_changed()
 
     def _on_race_laps_text_changed(self, *_args) -> None:
@@ -810,6 +842,7 @@ class CameraLapApp:
             return
         self.profile.race = self.profile.race.normalized()
         self.race_controller = None
+        self._reset_direction_lock()
         self._update_race_info()
         self._update_action_states()
         self._refresh_results_table(force=True)
@@ -824,6 +857,7 @@ class CameraLapApp:
             self.race_laps_var.set(str(race.laps))
             self.race_mode_var.set(race.mode)
             self.starter_enabled_var.set(race.starter_enabled)
+            self.direction_lock_enabled_var.set(race.direction_lock_enabled)
         finally:
             self._loading_controls = False
         self._update_race_info()
@@ -842,6 +876,24 @@ class CameraLapApp:
         else:
             self.race_info_var.set(
                 "Tryb wyścigu wyłączony - sesja trwa do ręcznego zakończenia."
+            )
+
+    def _reset_direction_lock(self) -> None:
+        race = self.profile.race.normalized()
+        self.direction_lock = DirectionLock(enabled=race.direction_lock_enabled)
+        self._update_direction_info()
+
+    def _update_direction_info(self) -> None:
+        race = self.profile.race.normalized()
+        if not race.direction_lock_enabled:
+            self.direction_info_var.set("Kierunek wyścigu: blokada wyłączona")
+        elif self.direction_lock.locked:
+            self.direction_info_var.set(
+                f"Kierunek wyścigu: {self.direction_lock.label} (ustalony automatycznie)"
+            )
+        else:
+            self.direction_info_var.set(
+                "Kierunek wyścigu: zostanie ustalony po pierwszym przejściu"
             )
 
     def _build_settings_tab(self) -> None:
@@ -897,7 +949,7 @@ class CameraLapApp:
             sliders,
             row,
             "min_lap_time",
-            "Minimalny czas między okrążeniami (0-20 s)",
+            "Grace period po przekroczeniu mety (0-20 s)",
             0.0,
             20.0,
             0.1,
@@ -999,6 +1051,7 @@ class CameraLapApp:
         self._refresh_objects_tree()
         self._rebuild_results_tree()
         self._update_zone_info()
+        self._reset_direction_lock()
         self._update_session_labels()
         self._update_action_states()
         self._draw_placeholder(*self._placeholder_state)
@@ -1348,7 +1401,7 @@ class CameraLapApp:
             self.profile.detection,
         )
 
-        entries: list[str] = []
+        entries: list[ZoneEntry] = []
         zone = self.profile.zone
         if zone is not None:
             height, width = frame.shape[:2]
@@ -1356,29 +1409,63 @@ class CameraLapApp:
                 det.object_id: (det.center[0] / float(width), det.center[1] / float(height))
                 for det in self._overlay_detections
             }
-            entries = self.zone_tracker.update(positions, zone)
+            entries = self.zone_tracker.update_detailed(positions, zone)
 
         if self.timer.state == SessionState.RUNNING:
             if self._suppress_crossings_once:
                 entries = []
                 self._suppress_crossings_once = False
             race_outcome: RaceOutcome | None = None
-            for object_id in entries:
+            for entry in entries:
+                object_id = entry.object_id
                 if self.race_controller is not None and self.race_controller.is_finished(object_id):
                     # Autko ukończyło już dystans wyścigu - nie licz dalszych okrążeń.
                     continue
+                obj = self.profile.get_object(object_id)
+                car_name = obj.name if obj is not None else object_id
+
+                was_locked = self.direction_lock.locked
+                if not self.direction_lock.check(entry):
+                    required = self.direction_lock.label or "ustalony kierunek"
+                    detected = entry.label or "nieustalony"
+                    if self.logger is not None:
+                        self.logger.log_note(
+                            datetime.now(),
+                            self.timer.elapsed(),
+                            f"POMINIĘTO - zły kierunek | AUTO: {car_name} | "
+                            f"wymagany: {required} | wykryty: {detected}",
+                        )
+                    self.set_status(
+                        f"{car_name}: pominięto przejazd w złym kierunku "
+                        f"(wymagany: {required}, wykryty: {detected}).",
+                        "warn",
+                    )
+                    self._update_direction_info()
+                    self._refresh_results_table(force=True)
+                    continue
+
+                learned_now = (not was_locked) and self.direction_lock.locked
+                if learned_now:
+                    self._update_direction_info()
+                    if self.logger is not None:
+                        self.logger.log_note(
+                            datetime.now(),
+                            self.timer.elapsed(),
+                            f"KIERUNEK WYŚCIGU | {self.direction_lock.label}",
+                        )
+
                 record = self.timer.register_crossing(object_id)
                 if record is None:
                     continue
-                obj = self.profile.get_object(object_id)
-                car_name = obj.name if obj is not None else object_id
                 if self.logger is not None:
                     self.logger.log_lap(record, car_name)
-                self.set_status(
+                status_text = (
                     f"{car_name}: okrążenie {record.number} - "
-                    f"czas {format_time(record.lap_time)}",
-                    "ok",
+                    f"czas {format_time(record.lap_time)}"
                 )
+                if learned_now:
+                    status_text += f" | kierunek: {self.direction_lock.label}"
+                self.set_status(status_text, "ok")
                 if self.race_controller is not None and self.race_controller.enabled:
                     race_outcome = self.race_controller.on_lap_completed(
                         self.timer, object_id
@@ -1867,6 +1954,7 @@ class CameraLapApp:
             return
         self.profile.zone = None
         self.zone_tracker.reset()
+        self._reset_direction_lock()
         self._update_zone_info()
         self._schedule_profile_save()
         self._update_action_states()
@@ -1979,6 +2067,7 @@ class CameraLapApp:
 
         self.profile.zone = zone
         self.zone_tracker.reset()
+        self._reset_direction_lock()
         self._clear_selection_mode()
         self._update_zone_info()
         self._schedule_profile_save()
@@ -2346,6 +2435,7 @@ class CameraLapApp:
 
         race_settings = self.profile.race.normalized()
         self.profile.race = race_settings
+        self._reset_direction_lock()
         if race_settings.starter_enabled:
             self._begin_countdown()
         else:
@@ -2450,6 +2540,7 @@ class CameraLapApp:
         self.timer.set_objects(self.profile.objects)
         self.timer.min_lap_time = self.profile.timing.min_lap_time
         self.zone_tracker.reset()
+        self._reset_direction_lock()
         self._suppress_crossings_once = True
 
         started_wall = datetime.now()
@@ -2846,6 +2937,9 @@ class CameraLapApp:
             self.race_mode_first_radio.configure(state=race_detail_state)
             self.race_mode_best_radio.configure(state=race_detail_state)
             self.starter_enabled_check.configure(
+                state="normal" if edit_ok else "disabled"
+            )
+            self.direction_lock_check.configure(
                 state="normal" if edit_ok else "disabled"
             )
 

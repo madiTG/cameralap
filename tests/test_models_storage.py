@@ -58,6 +58,8 @@ class ModelsTests(unittest.TestCase):
         self.assertLessEqual(settings.max_area_pct, 95.0)
 
     def test_timing_settings_are_clamped(self) -> None:
+        self.assertEqual(TimingSettings().min_lap_time, 1.5)
+        self.assertEqual(TimingSettings().normalized().min_lap_time, 1.5)
         self.assertEqual(TimingSettings(min_lap_time=-5).normalized().min_lap_time, 0.0)
         self.assertEqual(TimingSettings(min_lap_time=120).normalized().min_lap_time, 60.0)
 
@@ -83,6 +85,7 @@ class ModelsTests(unittest.TestCase):
                 laps=30,
                 mode=RACE_MODE_BEST_LAP,
                 starter_enabled=False,
+                direction_lock_enabled=False,
             ),
         )
 
@@ -101,6 +104,7 @@ class ModelsTests(unittest.TestCase):
         self.assertEqual(restored.race.laps, 30)
         self.assertEqual(restored.race.mode, RACE_MODE_BEST_LAP)
         self.assertFalse(restored.race.starter_enabled)
+        self.assertFalse(restored.race.direction_lock_enabled)
 
     def test_profile_skips_damaged_entries(self) -> None:
         data = {

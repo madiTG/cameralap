@@ -235,7 +235,11 @@ class RaceSettingsTests(unittest.TestCase):
             RACE_MODE_FIRST_TO_FINISH,
         )
         self.assertTrue(RaceSettings().normalized().starter_enabled)
+        self.assertTrue(RaceSettings().normalized().direction_lock_enabled)
         self.assertFalse(RaceSettings(starter_enabled=False).normalized().starter_enabled)
+        self.assertFalse(
+            RaceSettings(direction_lock_enabled=False).normalized().direction_lock_enabled
+        )
 
         restored = RaceSettings.from_dict(
             {
@@ -243,21 +247,28 @@ class RaceSettingsTests(unittest.TestCase):
                 "laps": 35,
                 "mode": RACE_MODE_BEST_LAP,
                 "starter_enabled": False,
+                "direction_lock_enabled": False,
             }
         )
         self.assertTrue(restored.enabled)
         self.assertEqual(restored.laps, 35)
         self.assertEqual(restored.mode, RACE_MODE_BEST_LAP)
         self.assertFalse(restored.starter_enabled)
+        self.assertFalse(restored.direction_lock_enabled)
 
         legacy = RaceSettings.from_dict({"enabled": True, "laps": 10})
         self.assertTrue(legacy.starter_enabled, "Stary profil bez pola startera ma go domyślnie włączyć")
+        self.assertTrue(
+            legacy.direction_lock_enabled,
+            "Stary profil bez pola blokady kierunku ma ją domyślnie włączyć",
+        )
 
         fallback = RaceSettings.from_dict({"enabled": False, "laps": "złe", "mode": 123})
         self.assertFalse(fallback.enabled)
         self.assertEqual(fallback.laps, 20)
         self.assertEqual(fallback.mode, RACE_MODE_FIRST_TO_FINISH)
         self.assertTrue(fallback.starter_enabled)
+        self.assertTrue(fallback.direction_lock_enabled)
 
 
 class RaceLogTests(RaceTestBase):
@@ -298,8 +309,10 @@ class RaceLogTests(RaceTestBase):
             logger.close()
 
             text = log_path.read_text(encoding="utf-8")
+            self.assertIn("Grace period     : 1.50 s", text)
             self.assertIn("Wyścig          : 2 okr., tryb: Kto pierwszy", text)
             self.assertIn("Starter          : 5-4-3-2-1-START", text)
+            self.assertIn("Kierunek mety   : auto po 1. przejściu", text)
             self.assertIn("KONIEC WYŚCIGU (automatyczny)", text)
             self.assertIn("--- WYŚCIG ---", text)
             self.assertIn("Dystans          : 2 okr.", text)
@@ -311,6 +324,35 @@ class RaceLogTests(RaceTestBase):
             self.assertIn("WYGRYWA", text)
             self.assertIn("2. Auto B | okrążenia 1/2", text)
             self.assertIn("NIE UKOŃCZYŁ", text)
+
+    def test_log_header_shows_disabled_direction_lock(self) -> None:
+        from cameralap.models import Profile
+
+        profile = Profile(
+            objects=[self.car_a],
+            race=RaceSettings(
+                enabled=True,
+                laps=5,
+                starter_enabled=False,
+                direction_lock_enabled=False,
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            started = datetime(2026, 12, 27, 16, 0, 0)
+            log_path = create_session_log_path(directory, started)
+            logger = SessionLogger(
+                log_path,
+                profile,
+                directory / "profil_sesji.json",
+                camera_index=0,
+                started_at=started,
+            )
+            logger.close()
+            text = log_path.read_text(encoding="utf-8")
+            self.assertIn("Starter          : wyłączony", text)
+            self.assertIn("Kierunek mety   : wyłączona", text)
+            self.assertIn("Grace period     : 1.50 s", text)
 
 
 if __name__ == "__main__":

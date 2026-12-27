@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
 
-PROFILE_VERSION = 3
+PROFILE_VERSION = 4
 
 RACE_MODE_FIRST_TO_FINISH = "first_to_finish"
 RACE_MODE_BEST_LAP = "best_lap"
@@ -272,12 +272,13 @@ class TimingSettings:
 
 @dataclass
 class RaceSettings:
-    """Ustawienia wyścigu: dystans, sposób wyłonienia zwycięzcy i starter."""
+    """Ustawienia wyścigu, startera i zabezpieczeń przejazdu."""
 
     enabled: bool = False
     laps: int = 20
     mode: str = RACE_MODE_FIRST_TO_FINISH
     starter_enabled: bool = True
+    direction_lock_enabled: bool = True
 
     def normalized(self) -> "RaceSettings":
         try:
@@ -289,6 +290,7 @@ class RaceSettings:
             laps=int(clamp(laps, 1, 999)),
             mode=self.mode if self.mode in RACE_MODES else RACE_MODE_FIRST_TO_FINISH,
             starter_enabled=bool(self.starter_enabled),
+            direction_lock_enabled=bool(self.direction_lock_enabled),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -298,6 +300,7 @@ class RaceSettings:
             "laps": settings.laps,
             "mode": settings.mode,
             "starter_enabled": settings.starter_enabled,
+            "direction_lock_enabled": settings.direction_lock_enabled,
         }
 
     @classmethod
@@ -312,6 +315,7 @@ class RaceSettings:
             laps=_safe_int(data, "laps", 20),
             mode=mode,
             starter_enabled=_safe_bool(data, "starter_enabled", True),
+            direction_lock_enabled=_safe_bool(data, "direction_lock_enabled", True),
         ).normalized()
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -509,27 +510,109 @@ class RaceController:
         return outcome
 
 
+@dataclass(frozen=True)
+class ZoneEntry:
+    """Zdarzenie wejścia autka do strefy wraz z kierunkiem przejazdu."""
+
+    object_id: str
+    direction: tuple[float, float] | None
+    label: str = ""
+
+
+def direction_label(direction: tuple[float, float] | None) -> str:
+    """Opisuje kierunek wejścia do strefy (np. lewo → prawo, góra → dół)."""
+    if direction is None:
+        return ""
+    dx, dy = direction
+    ax, ay = abs(dx), abs(dy)
+    if ax < 1e-9 and ay < 1e-9:
+        return ""
+    if ax >= ay * 2.0:
+        return "lewo → prawo" if dx > 0 else "prawo → lewo"
+    if ay >= ax * 2.0:
+        return "góra → dół" if dy > 0 else "dół → góra"
+    if dx > 0 and dy > 0:
+        return "lewo-góra → prawo-dół"
+    if dx > 0 and dy < 0:
+        return "lewo-dół → prawo-góra"
+    if dx < 0 and dy > 0:
+        return "prawo-góra → lewo-dół"
+    return "prawo-dół → lewo-góra"
+
+
+class DirectionLock:
+    """Automatyczna blokada kierunku przejazdu przez strefę mety.
+
+    Po pierwszym przejściu (przy włączonej blokadzie) zapamiętywany jest
+    wektor kierunku. Kolejne przejazdy są akceptowane tylko wtedy, gdy ich
+    kierunek jest zbliżony do zapamiętanego (iloczyn skalarny >= min_cosine).
+    Przejazdy w przeciwną stronę (lub mocno odbiegające od kierunku wyścigu)
+    są odrzucane.
+    """
+
+    def __init__(self, enabled: bool = True, min_cosine: float = 0.25) -> None:
+        self.enabled = bool(enabled)
+        self.min_cosine = float(min_cosine)
+        self.direction: tuple[float, float] | None = None
+        self.label = ""
+
+    @property
+    def locked(self) -> bool:
+        return self.direction is not None
+
+    def reset(self) -> None:
+        self.direction = None
+        self.label = ""
+
+    def check(self, entry: ZoneEntry) -> bool:
+        """Zwraca True, gdy przejazd jest zgodny z kierunkiem wyścigu."""
+        if not self.enabled:
+            return True
+        direction = entry.direction
+        if direction is None:
+            return True
+        length = math.hypot(direction[0], direction[1])
+        if length <= 1e-9:
+            return True
+        unit = (direction[0] / length, direction[1] / length)
+
+        if self.direction is None:
+            self.direction = unit
+            self.label = entry.label or direction_label(unit)
+            return True
+
+        dot = self.direction[0] * unit[0] + self.direction[1] * unit[1]
+        return dot >= self.min_cosine
+
+
 class ZoneCrossingTracker:
     """Zamienia pozycje autek na zdarzenia wejścia do obszaru aktywacji.
 
     Okrążenie jest zgłaszane tylko przy przejściu ze stanu "poza strefą" do
     "w strefie". Krótkie zaniki wykrycia (do absence_reset sekund) nie
     powodują sztucznego wyjścia ze strefy, co ogranicza podwójne zliczenia.
+    Tracker zapamiętuje też kilka pozycji sprzed wejścia, aby wyznaczyć
+    kierunek przejazdu przez strefę.
     """
+
+    HISTORY_LENGTH = 6
 
     def __init__(self, absence_reset: float = 0.8, clock: Callable[[], float] = time.monotonic) -> None:
         self.absence_reset = max(0.0, float(absence_reset))
         self._clock = clock
         self._inside: dict[str, bool] = {}
         self._last_seen: dict[str, float] = {}
+        self._outside_history: dict[str, list[tuple[float, float]]] = {}
 
     def reset(self) -> None:
         self._inside.clear()
         self._last_seen.clear()
+        self._outside_history.clear()
 
     def forget(self, object_id: str) -> None:
         self._inside.pop(object_id, None)
         self._last_seen.pop(object_id, None)
+        self._outside_history.pop(object_id, None)
 
     def update(
         self,
@@ -537,7 +620,19 @@ class ZoneCrossingTracker:
         zone: ActivationZone | None,
         now: float | None = None,
     ) -> list[str]:
-        """Aktualizuje stan i zwraca ID autek, które właśnie wjechały do strefy.
+        """Aktualizuje stan i zwraca ID autek, które właśnie wjechały do strefy."""
+        return [
+            entry.object_id
+            for entry in self.update_detailed(positions, zone, now=now)
+        ]
+
+    def update_detailed(
+        self,
+        positions: dict[str, tuple[float, float]],
+        zone: ActivationZone | None,
+        now: float | None = None,
+    ) -> list[ZoneEntry]:
+        """Jak update(), ale zwraca też kierunek wejścia każdego autka.
 
         positions: mapowanie id autka -> (x, y) w współrzędnych znormalizowanych
         0..1 względem klatki.
@@ -554,13 +649,58 @@ class ZoneCrossingTracker:
             if object_id not in positions:
                 if now - self._last_seen.get(object_id, now) > self.absence_reset:
                     self._inside[object_id] = False
+                    self._outside_history.pop(object_id, None)
 
-        entered: list[str] = []
+        entered: list[ZoneEntry] = []
         for object_id, (nx, ny) in positions.items():
             was_inside = self._inside.get(object_id, False)
             is_inside = normalized_zone.contains(nx, ny)
-            if is_inside and not was_inside:
-                entered.append(object_id)
-            self._inside[object_id] = is_inside
+            if is_inside:
+                if not was_inside:
+                    direction = self._entry_direction(
+                        object_id, (nx, ny), normalized_zone
+                    )
+                    entered.append(
+                        ZoneEntry(
+                            object_id=object_id,
+                            direction=direction,
+                            label=direction_label(direction),
+                        )
+                    )
+                    self._outside_history.pop(object_id, None)
+                self._inside[object_id] = True
+            else:
+                history = self._outside_history.setdefault(object_id, [])
+                if was_inside or not history:
+                    history.clear()
+                history.append((nx, ny))
+                if len(history) > self.HISTORY_LENGTH:
+                    del history[: -self.HISTORY_LENGTH]
+                self._inside[object_id] = False
             self._last_seen[object_id] = now
+
         return entered
+
+    def _entry_direction(
+        self,
+        object_id: str,
+        entry: tuple[float, float],
+        zone: ActivationZone,
+    ) -> tuple[float, float]:
+        history = self._outside_history.get(object_id)
+        if history:
+            ox, oy = history[0]
+            dx = entry[0] - ox
+            dy = entry[1] - oy
+            length = math.hypot(dx, dy)
+            if length > 1e-6:
+                return (dx / length, dy / length)
+
+        # Awaryjnie: kierunek do wnętrza strefy od najbliższej krawędzi wejścia.
+        distances = (
+            (entry[0] - zone.x1, (1.0, 0.0)),
+            (zone.x2 - entry[0], (-1.0, 0.0)),
+            (entry[1] - zone.y1, (0.0, 1.0)),
+            (zone.y2 - entry[1], (0.0, -1.0)),
+        )
+        return min(distances, key=lambda item: item[0])[1]

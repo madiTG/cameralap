@@ -7,9 +7,12 @@ from datetime import datetime
 
 from cameralap.models import ActivationZone, TrackedObject
 from cameralap.timing import (
+    DirectionLock,
     SessionState,
     SessionTimer,
     ZoneCrossingTracker,
+    ZoneEntry,
+    direction_label,
     format_time,
 )
 
@@ -198,6 +201,118 @@ class ZoneCrossingTrackerTests(unittest.TestCase):
         self.clock.advance(0.2)
         self.tracker.forget("a")
         self.assertEqual(self.tracker.update({"a": (0.5, 0.5)}, self.zone), ["a"])
+
+
+class DirectionLabelTests(unittest.TestCase):
+    def test_horizontal_vertical_and_diagonal_labels(self) -> None:
+        self.assertEqual(direction_label((1.0, 0.0)), "lewo → prawo")
+        self.assertEqual(direction_label((-1.0, 0.0)), "prawo → lewo")
+        self.assertEqual(direction_label((0.0, 1.0)), "góra → dół")
+        self.assertEqual(direction_label((0.0, -1.0)), "dół → góra")
+        self.assertEqual(direction_label((0.8, 0.6)), "lewo-góra → prawo-dół")
+        self.assertEqual(direction_label((0.8, -0.6)), "lewo-dół → prawo-góra")
+        self.assertEqual(direction_label((-0.8, 0.6)), "prawo-góra → lewo-dół")
+        self.assertEqual(direction_label((-0.8, -0.6)), "prawo-dół → lewo-góra")
+        self.assertEqual(direction_label(None), "")
+
+
+class DirectionLockTests(unittest.TestCase):
+    def test_first_crossing_sets_direction_and_reverse_is_rejected(self) -> None:
+        lock = DirectionLock(enabled=True)
+        left_right = ZoneEntry("a", (1.0, 0.0), "lewo → prawo")
+        right_left = ZoneEntry("b", (-1.0, 0.0), "prawo → lewo")
+        top_bottom = ZoneEntry("c", (0.0, 1.0), "góra → dół")
+        diagonal_same = ZoneEntry("d", (0.8, 0.6), "lewo-góra → prawo-dół")
+        diagonal_reverse = ZoneEntry("e", (-0.8, -0.6), "prawo-dół → lewo-góra")
+
+        self.assertFalse(lock.locked)
+        self.assertTrue(lock.check(left_right))
+        self.assertTrue(lock.locked)
+        self.assertEqual(lock.label, "lewo → prawo")
+
+        self.assertTrue(lock.check(left_right))
+        self.assertTrue(lock.check(diagonal_same))  # ok. 37 stopni od kierunku
+        self.assertFalse(lock.check(right_left))
+        self.assertFalse(lock.check(top_bottom))
+        self.assertFalse(lock.check(diagonal_reverse))
+
+        lock.reset()
+        self.assertFalse(lock.locked)
+        self.assertEqual(lock.label, "")
+
+    def test_disabled_lock_allows_all_directions_and_does_not_learn(self) -> None:
+        lock = DirectionLock(enabled=False)
+        left_right = ZoneEntry("a", (1.0, 0.0), "lewo → prawo")
+        right_left = ZoneEntry("b", (-1.0, 0.0), "prawo → lewo")
+
+        self.assertTrue(lock.check(left_right))
+        self.assertTrue(lock.check(right_left))
+        self.assertFalse(lock.locked)
+        self.assertEqual(lock.label, "")
+
+    def test_entry_without_direction_does_not_lock(self) -> None:
+        lock = DirectionLock(enabled=True)
+        unknown = ZoneEntry("a", None, "")
+        left_right = ZoneEntry("b", (1.0, 0.0), "lewo → prawo")
+
+        self.assertTrue(lock.check(unknown))
+        self.assertFalse(lock.locked)
+        self.assertTrue(lock.check(left_right))
+        self.assertTrue(lock.locked)
+        self.assertEqual(lock.label, "lewo → prawo")
+
+
+class ZoneDirectionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.clock = FakeClock(10.0)
+        self.tracker = ZoneCrossingTracker(absence_reset=0.8, clock=self.clock)
+
+    def _enter(self, zone: ActivationZone, before: tuple[float, float], inside: tuple[float, float]):
+        self.assertEqual(self.tracker.update_detailed({"car": before}, zone), [])
+        self.clock.advance(0.1)
+        entries = self.tracker.update_detailed({"car": inside}, zone)
+        self.assertEqual(len(entries), 1)
+        return entries[0]
+
+    def test_left_to_right_and_right_to_left(self) -> None:
+        zone = ActivationZone(0.4, 0.2, 0.6, 0.8)
+        entry = self._enter(zone, (0.2, 0.5), (0.45, 0.5))
+        self.assertIsNotNone(entry.direction)
+        dx, dy = entry.direction or (0.0, 0.0)
+        self.assertGreater(dx, 0.9)
+        self.assertAlmostEqual(dy, 0.0, delta=0.1)
+        self.assertEqual(entry.label, "lewo → prawo")
+
+        # Wyjazd prawą stroną, a potem wejście od prawej (kierunek przeciwny).
+        self.tracker.update_detailed({"car": (0.8, 0.5)}, zone)
+        self.clock.advance(0.1)
+        entries = self.tracker.update_detailed({"car": (0.55, 0.5)}, zone)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0].label, "prawo → lewo")
+
+    def test_top_to_bottom_and_diagonal(self) -> None:
+        vertical_zone = ActivationZone(0.2, 0.4, 0.8, 0.6)
+        entry = self._enter(vertical_zone, (0.5, 0.1), (0.5, 0.5))
+        self.assertEqual(entry.label, "góra → dół")
+
+        diagonal_tracker = ZoneCrossingTracker(clock=FakeClock(20.0))
+        diagonal_zone = ActivationZone(0.4, 0.4, 0.6, 0.6)
+        diagonal_tracker.update_detailed({"car": (0.2, 0.2)}, diagonal_zone)
+        entries = diagonal_tracker.update_detailed({"car": (0.5, 0.5)}, diagonal_zone)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0].label, "lewo-góra → prawo-dół")
+        self.assertAlmostEqual(entries[0].direction[0], entries[0].direction[1], delta=0.05)  # type: ignore[index]
+
+    def test_fallback_direction_from_nearest_edge_without_history(self) -> None:
+        zone = ActivationZone(0.4, 0.2, 0.6, 0.8)
+        entries = self.tracker.update_detailed({"car": (0.41, 0.5)}, zone)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0].label, "lewo → prawo")
+
+        tracker2 = ZoneCrossingTracker(clock=FakeClock(30.0))
+        entries2 = tracker2.update_detailed({"car": (0.5, 0.21)}, zone)
+        self.assertEqual(len(entries2), 1)
+        self.assertEqual(entries2[0].label, "góra → dół")
 
 
 if __name__ == "__main__":

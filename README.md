@@ -13,8 +13,12 @@ zaznaczonych raz na podglądzie. Program działa na Windows i Ubuntu.
 - definiowanie dowolnej liczby autek; każde autko może mieć kilka próbek kolorów
   (np. kilka naklejek),
 - wykrywanie autek na podstawie progowania HSV + filtrowania powierzchni plamki,
-- zliczanie okrążeń po wjechaniu w obszar aktywacji (z histerezą i minimalnym
-  czasem między okrążeniami),
+- zliczanie okrążeń po wjechaniu w obszar aktywacji (z histerezą),
+- **grace period** (domyślnie 1,5 s) - ustawiany czas po przekroczeniu mety, w
+  którym kolejne okrążenie tego samego autka nie jest zaliczane,
+- **blokada kierunku przejazdu** (domyślnie włączona, wyłączalna) - kierunek
+  wyścigu jest automatycznie ustalany po pierwszym przejściu i obowiązuje do
+  końca sesji,
 - tabela wyników na żywo: liczba okrążeń, ostatnie okrążenie, najlepsze,
   aktualnie mierzone okrążenie i czas łączny,
 - tryb wyścigu z ustawianym dystansem (np. 20 okrążeń) i dwoma trybami:
@@ -108,8 +112,9 @@ Jeśli kamera nie jest widoczna, sprawdź `ls -la /dev/video*`.
    - **Minimalna powierzchnia plamki (%)** - odrzuca zbyt małe plamki (szum);
    - **Maksymalna powierzchnia plamki (%)** - odrzuca duże obiekty tła w tym
      samym kolorze;
-   - **Minimalny czas między okrążeniami** - zabezpiecza przed podwójnym
-     zliczeniem tego samego przejazdu.
+   - **Grace period po przekroczeniu mety (domyślnie 1,5 s)** - po zaliczeniu
+     okrążenia przez dane autko kolejne przejście przez strefę w ciągu grace
+     period jest ignorowane (zabezpieczenie przed podwójnym zliczeniem).
 5. **Wyścig (opcjonalnie).** W zakładce **Wyścig** zaznacz **Włącz tryb
    wyścigu**, ustaw liczbę okrążeń (domyślnie 20) i wybierz tryb:
    - **Kto pierwszy** - wygrywa pierwsze autko, które ukończy ustaloną liczbę
@@ -130,6 +135,14 @@ Jeśli kamera nie jest widoczna, sprawdź `ls -la /dev/video*`.
    zielony napis **START** i odtwarzany jest wyższy, dłuższy ton - dopiero w tej
    chwili rusza zegar pomiaru. Odliczanie można przerwać przyciskiem
    **Anuluj start** (w miejsce „Zakończ sesję”) lub klawiszem **Esc**.
+   W zakładce **Wyścig** znajduje się też opcja **Blokada kierunku przejazdu
+   (auto po 1. przejściu)** - domyślnie włączona i działająca również bez trybu
+   wyścigu. Po pierwszym przejściu pierwszego autka aplikacja automatycznie
+   ustala kierunek przejazdu przez strefę (np. `lewo → prawo`, `prawo → lewo`,
+   `góra → dół`, `dół → góra` lub ukośnie). Kolejne przejazdy w przeciwnym
+   kierunku są ignorowane i trafiają do raportu jako `POMINIĘTO`. Kierunek jest
+   ustalany od nowa przy każdej sesji, po zmianie strefy lub ustawienia.
+   Blokadę można wyłączyć - wtedy liczone są przejazdy w obu kierunkach.
 6. **Sesja.** Kliknij **Start sesji**. Jeśli starter jest włączony, najpierw
    odbędzie się odliczanie 5-4-3-2-1-START; bez startera pomiar startuje od
    razu. Od tego momentu:
@@ -164,19 +177,19 @@ Pliki powstają w **katalogu, z którego uruchomiono program** (bieżący katalo
 roboczy procesu; skrypty `run_windows.bat` i `run_ubuntu.sh` nie zmieniają go):
 
 - `sesja_RRRRMMDD_HHMMSS.txt` - raport tekstowy UTF-8 z danej sesji: nagłówek
-  (data, kamera, strefa, ustawienia wyścigu i startera, autka i kolory), wszystkie
-  zdarzenia (start, starter, okrążenia, pauzy, wznowienia, koniec wyścigu,
-  zakończenie) oraz
-  podsumowanie z listą czasów okrążeń. Dla wyścigu raport zawiera dodatkową
-  sekcję `--- WYŚCIG ---` z wynikiem i klasyfikacją (okrążenia, czas łączny,
-  najlepsze okrążenie, status). Każda linia jest od razu zapisywana na dysk.
+  (data, kamera, strefa, grace period, kierunek mety, ustawienia wyścigu i
+  startera, autka i kolory), wszystkie zdarzenia (start, starter, okrążenia,
+  ustawienie kierunku `KIERUNEK WYŚCIGU`, pominięte przejazdy `POMINIĘTO`,
+  pauzy, wznowienia, koniec wyścigu, zakończenie) oraz podsumowanie z listą
+  czasów okrążeń. Dla wyścigu raport zawiera dodatkową sekcję `--- WYŚCIG ---`
+  z wynikiem i klasyfikacją (okrążenia, czas łączny, najlepsze okrążenie,
+  status). Każda linia jest od razu zapisywana na dysk.
 - `profil_sesji.json` - profil sesji zapisywany automatycznie obok raportów:
-  autka, próbki kolorów, obszar aktywacji, parametry wykrywania, minimalny czas
-  okrążenia, ustawienia wyścigu (włączenie, liczba okrążeń, tryb, dźwiękowy
-  starter) oraz wybrana kamera. Przy następnym uruchomieniu jest wczytywany
-  automatycznie, więc autek
-  nie trzeba rejestrować od nowa. Aby zacząć od pustej konfiguracji, wystarczy
-  usunąć lub zmienić nazwę tego pliku.
+  autka, próbki kolorów, obszar aktywacji, parametry wykrywania, grace period,
+  ustawienia wyścigu (włączenie, liczba okrążeń, tryb, dźwiękowy starter,
+  blokada kierunku) oraz wybrana kamera. Przy następnym uruchomieniu jest
+  wczytywany automatycznie, więc autek nie trzeba rejestrować od nowa. Aby
+  zacząć od pustej konfiguracji, wystarczy usunąć lub zmienić nazwę tego pliku.
 
 Przykładowy fragment raportu:
 
@@ -185,7 +198,9 @@ Przykładowy fragment raportu:
 [14:05:02.120] +00:02.120 | START SESJI
 [14:05:02.120] +00:02.120 | STARTER | 5-4-3-2-1 | START
 [14:05:02.120] +00:02.120 | WYŚCIG | 20 okr. | tryb: Kto pierwszy
+[14:05:09.845] +00:09.845 | KIERUNEK WYŚCIGU | lewo → prawo
 [14:05:09.845] +00:09.845 | AUTO: Czerwony Bolid | OKRĄŻENIE: 1 | CZAS OKR.: 00:09.845 | ŁĄCZNIE: 00:09.845
+[14:05:14.200] +00:14.200 | POMINIĘTO - zły kierunek | AUTO: Niebieski | wymagany: lewo → prawo | wykryty: prawo → lewo
 ...
 [14:08:18.101] +03:18.101 | AUTO: Czerwony Bolid | OKRĄŻENIE: 20 | CZAS OKR.: 00:08.256 | ŁĄCZNIE: 03:18.101
 [14:08:18.102] +03:18.102 | KONIEC WYŚCIGU (automatyczny) | Czerwony Bolid wygrywa: 20 okr. w czasie 03:18.102
@@ -211,8 +226,20 @@ Przykładowy fragment raportu:
   (do ok. 0,8 s) nie resetują stanu. Pierwsza klatka po starcie sesji tylko
   ustala położenie autek, więc autko stojące w strefie w chwili startu nie
   dostaje natychmiastowego „darmowego” okrążenia.
-- **Kierunek przejazdu.** Aplikacja nie rozróżnia kierunku wjazdu w strefę -
-  liczy każde wejście od zewnątrz do wnętrza.
+- **Grace period.** Po zaliczeniu okrążenia timer zapamiętuje jego czas. Kolejne
+  przejście tego samego autka jest liczone dopiero po upływie grace period
+  (domyślnie 1,5 s, zakres 0-20 s w zakładce **Ustawienia**). Zapobiega to
+  podwójnemu zliczeniu, gdy autko chwilowo opuści i ponownie wjedzie w strefę.
+- **Kierunek przejazdu.** Przy włączonej blokadzie tracker zapamiętuje kilka
+  pozycji autka sprzed wejścia do strefy i wyznacza wektor przejścia (np.
+  poziomo, pionowo lub ukośnie). Pierwsze przejście w sesji ustala kierunek
+  wyścigu, a kolejne przejazdy są przyjmowane tylko wtedy, gdy ich kierunek
+  jest zbliżony (iloczyn skalarny wektorów >= 0,25). Przejazd w przeciwną stronę
+  lub mocno odbiegający od kierunku wyścigu jest pomijany, oznaczany w tabeli
+  statusu i zapisywany w raporcie. Po wyłączeniu blokady w zakładce **Wyścig**
+  aplikacja liczy przejazdy w obu kierunkach. Jeśli autko pojawi się w strefie
+  bez wcześniejszej historii pozycji, kierunek jest szacowany od najbliższej
+  krawędzi strefy do jej wnętrza.
 
 ## Ważne wskazówki i ograniczenia
 
@@ -232,8 +259,12 @@ Przykładowy fragment raportu:
   czasów jest ograniczona opóźnieniem kamery i przetwarzania (rzędu kilkudziesięciu
   milisekund). Do zastosowań hobbystycznych na torze RC jest to zwykle
   wystarczające.
-- Program nie jest systemem antycheatowym - nie mierzy pełnych okrążeń ani
-  kierunku jazdy, tylko przejścia przez zaznaczony obszar.
+- Blokada kierunku zakłada, że autka przejeżdżają strefę w podobny sposób. Jeśli
+  kierunki przejazdów bardzo się różnią (np. raz poziomo, raz ukośnie pod dużym
+  kątem), blokada może pominąć część przejazdów - wtedy zwiększ strefę lub
+  wyłącz blokadę kierunku w zakładce **Wyścig**.
+- Program nie jest systemem antycheatowym - mierzy przejścia przez zaznaczony
+  obszar i (opcjonalnie) ich kierunek, a nie pełną geometrię toru.
 
 ## Rozwiązywanie problemów
 
