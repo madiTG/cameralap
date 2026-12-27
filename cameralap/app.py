@@ -56,18 +56,27 @@ from .timing import (
     ZoneEntry,
     format_time,
 )
+from .ui_icons import IconSet
 
 DASH = "--:--.---"
 COUNTDOWN_STEP_MS = 1000
 START_FLASH_SECONDS = 0.9
 
-BG = "#edf1f6"
-PANEL_BG = "#ffffff"
-TEXT = "#1f2937"
-MUTED = "#64748b"
-ACCENT = "#1565c0"
-DANGER = "#c62828"
-CANVAS_BG = "#0b0f16"
+# Paleta "racing dark"
+BG = "#0d131c"
+PANEL_BG = "#151e29"
+SURFACE_ALT = "#1b2634"
+INPUT_BG = "#0a1018"
+TEXT = "#e8eef5"
+MUTED = "#8ea0b5"
+ACCENT = "#ff6b00"
+ACCENT_HOVER = "#ff8533"
+DANGER = "#e11d2e"
+DANGER_HOVER = "#f43f4f"
+CANVAS_BG = "#05080d"
+BORDER = "#2a384a"
+ROW_EVEN = "#141c27"
+ROW_ODD = "#18222f"
 
 
 def _plural_pl(count: int, one: str, few: str, many: str) -> str:
@@ -170,6 +179,7 @@ class CameraLapApp:
         self.direction_lock = DirectionLock(enabled=False)
 
         self._scale_widgets: dict[str, tuple] = {}
+        self._icons = IconSet(self.root)
 
         self._configure_style_and_fonts()
         self._build_ui()
@@ -198,6 +208,10 @@ class CameraLapApp:
         self.root.geometry("1280x740")
         self.root.minsize(1060, 720)
         self.root.configure(bg=BG)
+        try:
+            self.root.iconphoto(True, self._icons.window_icon(64))
+        except tk.TclError:
+            pass
 
         style = ttk.Style(self.root)
         try:
@@ -209,6 +223,8 @@ class CameraLapApp:
         self._font_normal = tkfont.Font(root=self.root, family=family, size=10)
         self._font_bold = tkfont.Font(root=self.root, family=family, size=10, weight="bold")
         self._font_h2 = tkfont.Font(root=self.root, family=family, size=12, weight="bold")
+        self._font_brand = tkfont.Font(root=self.root, family=family, size=15, weight="bold")
+        self._font_brand_sub = tkfont.Font(root=self.root, family=family, size=8, weight="bold")
         self._font_clock = tkfont.Font(root=self.root, family=family, size=18, weight="bold")
         self._font_results = tkfont.Font(root=self.root, family=family, size=12, weight="bold")
         self._font_results_heading = tkfont.Font(
@@ -218,53 +234,128 @@ class CameraLapApp:
         self._overlay_font = tkfont.Font(root=self.root, family=family, size=9, weight="bold")
         self._overlay_badge_font = tkfont.Font(root=self.root, family=family, size=10, weight="bold")
 
+        self.root.option_add("*TCombobox*Listbox.background", INPUT_BG)
+        self.root.option_add("*TCombobox*Listbox.foreground", TEXT)
+        self.root.option_add("*TCombobox*Listbox.selectBackground", "#2b3d52")
+        self.root.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
+
+        # --- Ramki, etykiety, karty ---
         style.configure("TFrame", background=BG)
         style.configure("TLabel", background=BG, foreground=TEXT, font=self._font_normal)
         style.configure("Muted.TLabel", background=BG, foreground=MUTED, font=self._font_normal)
-        style.configure("TLabelframe", background=BG, relief="solid", borderwidth=1)
+        style.configure("Clock.TLabel", background=BG, foreground="#ff9a52", font=self._font_clock)
+        style.configure(
+            "Chip.TLabel",
+            background="#16212e",
+            foreground="#a9bdd2",
+            font=self._font_normal,
+            padding=(8, 4),
+        )
+        style.configure(
+            "TLabelframe", background=BG, relief="solid", borderwidth=1, bordercolor=BORDER
+        )
         style.configure(
             "TLabelframe.Label",
             background=BG,
-            foreground=TEXT,
+            foreground="#f8fafc",
             font=self._font_bold,
         )
-        style.configure("TButton", font=self._font_normal, padding=(8, 5))
+
+        # --- Przyciski ---
+        style.configure(
+            "TButton",
+            font=self._font_bold,
+            padding=(9, 5),
+            background=SURFACE_ALT,
+            foreground=TEXT,
+            bordercolor=BORDER,
+            lightcolor=SURFACE_ALT,
+            darkcolor=SURFACE_ALT,
+            focuscolor=ACCENT,
+        )
+        style.map(
+            "TButton",
+            background=[
+                ("disabled", "#111923"),
+                ("pressed", "#101823"),
+                ("active", "#263548"),
+            ],
+            foreground=[("disabled", "#56677a")],
+            bordercolor=[("disabled", "#1c2836"), ("active", ACCENT)],
+            lightcolor=[("disabled", "#111923"), ("active", "#263548")],
+            darkcolor=[("disabled", "#111923"), ("active", "#263548")],
+        )
         style.configure(
             "Accent.TButton",
             font=self._font_bold,
-            padding=(10, 6),
+            padding=(11, 5),
             background=ACCENT,
-            foreground="#ffffff",
+            foreground="#0b1017",
+            bordercolor="#ffb27a",
+            lightcolor=ACCENT,
+            darkcolor=ACCENT,
+            focuscolor="#ffffff",
         )
         style.map(
             "Accent.TButton",
-            background=[("disabled", "#9db8d8"), ("active", "#0d47a1")],
-            foreground=[("disabled", "#eef4fb")],
+            background=[
+                ("disabled", "#4a3523"),
+                ("pressed", "#c24f00"),
+                ("active", ACCENT_HOVER),
+            ],
+            foreground=[("disabled", "#8f7a66")],
+            bordercolor=[("disabled", "#4a3523"), ("active", "#ffd0ad")],
+            lightcolor=[("disabled", "#4a3523"), ("active", ACCENT_HOVER)],
+            darkcolor=[("disabled", "#4a3523"), ("active", ACCENT_HOVER)],
         )
         style.configure(
             "Danger.TButton",
             font=self._font_bold,
-            padding=(10, 6),
+            padding=(11, 5),
             background=DANGER,
             foreground="#ffffff",
+            bordercolor="#ff7a86",
+            lightcolor=DANGER,
+            darkcolor=DANGER,
+            focuscolor="#ffffff",
         )
         style.map(
             "Danger.TButton",
-            background=[("disabled", "#e2b6b6"), ("active", "#8e1b1b")],
-            foreground=[("disabled", "#fff5f5")],
+            background=[
+                ("disabled", "#3c2026"),
+                ("pressed", "#a80f1f"),
+                ("active", DANGER_HOVER),
+            ],
+            foreground=[("disabled", "#8a6a70")],
+            bordercolor=[("disabled", "#3c2026"), ("active", "#ffb3bb")],
+            lightcolor=[("disabled", "#3c2026"), ("active", DANGER_HOVER)],
+            darkcolor=[("disabled", "#3c2026"), ("active", DANGER_HOVER)],
+        )
+
+        # --- Zakładki ---
+        style.configure(
+            "TNotebook", background=BG, borderwidth=0, tabmargins=(0, 4, 0, 0)
         )
         style.configure(
-            "TNotebook",
-            background=BG,
-            borderwidth=0,
-            tabmargins=(0, 2, 0, 0),
+            "TNotebook.Tab",
+            font=self._font_bold,
+            padding=(10, 5),
+            background="#101720",
+            foreground=MUTED,
+            bordercolor=BORDER,
+            lightcolor="#101720",
+            darkcolor="#101720",
         )
-        style.configure("TNotebook.Tab", font=self._font_normal, padding=(10, 6))
         style.map(
             "TNotebook.Tab",
-            background=[("selected", PANEL_BG), ("!selected", "#dbe2ec")],
-            foreground=[("selected", "#0f172a"), ("!selected", "#475569")],
+            background=[("selected", BG), ("active", "#182330"), ("!selected", "#0f161f")],
+            foreground=[("selected", "#ffffff"), ("active", TEXT), ("!selected", MUTED)],
+            lightcolor=[("selected", BG), ("!selected", "#0f161f")],
+            darkcolor=[("selected", BG), ("!selected", "#0f161f")],
+            bordercolor=[("selected", "#33475e")],
         )
+
+        # --- Tabele ---
         style.configure(
             "Treeview",
             rowheight=26,
@@ -272,18 +363,30 @@ class CameraLapApp:
             fieldbackground=PANEL_BG,
             foreground=TEXT,
             font=self._font_normal,
+            bordercolor=BORDER,
+            lightcolor=PANEL_BG,
+            darkcolor=PANEL_BG,
         )
         style.configure(
             "Treeview.Heading",
             font=self._font_bold,
-            background="#e2e8f0",
-            foreground=TEXT,
-            padding=(4, 4),
+            background="#1d2938",
+            foreground="#cbd8e6",
+            relief="flat",
+            padding=(4, 5),
+            bordercolor=BORDER,
+            lightcolor="#1d2938",
+            darkcolor="#1d2938",
         )
         style.map(
             "Treeview",
-            background=[("selected", "#cfe3fb")],
-            foreground=[("selected", "#0f172a")],
+            background=[("selected", "#2b3d52")],
+            foreground=[("selected", "#ffffff")],
+        )
+        style.map(
+            "Treeview.Heading",
+            background=[("active", "#26364a")],
+            foreground=[("active", "#ffffff")],
         )
         # Większa, czytelniejsza tabela aktualnych czasów.
         style.configure(
@@ -293,23 +396,170 @@ class CameraLapApp:
             fieldbackground=PANEL_BG,
             foreground=TEXT,
             font=self._font_results,
+            bordercolor=BORDER,
+            lightcolor=PANEL_BG,
+            darkcolor=PANEL_BG,
         )
         style.map(
             "Results.Treeview",
-            background=[("selected", "#cfe3fb")],
-            foreground=[("selected", "#0f172a")],
+            background=[("selected", "#2b3d52")],
+            foreground=[("selected", "#ffffff")],
         )
         style.configure(
             "Results.Treeview.Heading",
             font=self._font_results_heading,
-            background="#e2e8f0",
-            foreground=TEXT,
+            background="#1d2938",
+            foreground="#cbd8e6",
+            relief="flat",
             padding=(4, 5),
+            bordercolor=BORDER,
+            lightcolor="#1d2938",
+            darkcolor="#1d2938",
         )
-        style.configure("Horizontal.TScale", background=BG)
-        style.configure("TCheckbutton", background=BG, font=self._font_normal)
-        style.configure("TRadiobutton", background=BG, font=self._font_normal)
-        style.configure("TSpinbox", fieldbackground="#ffffff", foreground=TEXT)
+        style.map(
+            "Results.Treeview.Heading",
+            background=[("active", "#26364a")],
+            foreground=[("active", "#ffffff")],
+        )
+
+        # --- Suwaki, pola wyboru, pola tekstowe, paski przewijania ---
+        style.configure(
+            "Horizontal.TScale",
+            background=ACCENT,
+            troughcolor=INPUT_BG,
+            bordercolor=BORDER,
+            lightcolor=ACCENT_HOVER,
+            darkcolor="#c24f00",
+        )
+        style.map(
+            "Horizontal.TScale",
+            background=[("disabled", "#4b5768"), ("active", ACCENT_HOVER)],
+            troughcolor=[("disabled", "#0c121a")],
+        )
+        style.configure(
+            "TCheckbutton",
+            background=BG,
+            foreground=TEXT,
+            font=self._font_normal,
+            indicatorbackground=INPUT_BG,
+            indicatorforeground=ACCENT,
+            upperbordercolor="#3a4c61",
+            lowerbordercolor="#1a2431",
+            padding=(2, 1),
+        )
+        style.map(
+            "TCheckbutton",
+            background=[("active", BG)],
+            foreground=[("disabled", "#58697c")],
+            indicatorbackground=[
+                ("disabled", "#0b1119"),
+                ("pressed", "#33200f"),
+                ("selected", ACCENT),
+            ],
+            indicatorforeground=[
+                ("disabled", "#495566"),
+                ("selected", "#0b1017"),
+            ],
+            upperbordercolor=[
+                ("disabled", "#1c2836"),
+                ("selected", "#ffb27a"),
+                ("active", "#4b637d"),
+            ],
+            lowerbordercolor=[
+                ("disabled", "#111923"),
+                ("selected", "#c24f00"),
+                ("active", "#2a3b50"),
+            ],
+        )
+        style.configure(
+            "TRadiobutton",
+            background=BG,
+            foreground=TEXT,
+            font=self._font_normal,
+            indicatorbackground=INPUT_BG,
+            indicatorforeground=ACCENT,
+            upperbordercolor="#3a4c61",
+            lowerbordercolor="#1a2431",
+            padding=(2, 1),
+        )
+        style.map(
+            "TRadiobutton",
+            background=[("active", BG)],
+            foreground=[("disabled", "#58697c")],
+            indicatorbackground=[
+                ("disabled", "#0b1119"),
+                ("pressed", "#33200f"),
+                ("selected", ACCENT),
+            ],
+            indicatorforeground=[
+                ("disabled", "#495566"),
+                ("selected", "#0b1017"),
+            ],
+            upperbordercolor=[
+                ("disabled", "#1c2836"),
+                ("selected", "#ffb27a"),
+                ("active", "#4b637d"),
+            ],
+            lowerbordercolor=[
+                ("disabled", "#111923"),
+                ("selected", "#c24f00"),
+                ("active", "#2a3b50"),
+            ],
+        )
+        style.configure(
+            "TCombobox",
+            fieldbackground=INPUT_BG,
+            background=SURFACE_ALT,
+            foreground=TEXT,
+            arrowcolor=TEXT,
+            bordercolor=BORDER,
+            lightcolor=SURFACE_ALT,
+            darkcolor=SURFACE_ALT,
+            padding=(6, 3),
+        )
+        style.map(
+            "TCombobox",
+            fieldbackground=[("readonly", INPUT_BG), ("disabled", "#0b1119")],
+            foreground=[("readonly", TEXT), ("disabled", MUTED)],
+            arrowcolor=[("disabled", "#4f6074")],
+            selectbackground=[("readonly", INPUT_BG)],
+            selectforeground=[("readonly", TEXT)],
+            background=[("active", "#243347"), ("disabled", "#111923")],
+            bordercolor=[("focus", ACCENT), ("active", "#3a4f68")],
+        )
+        style.configure(
+            "TSpinbox",
+            fieldbackground=INPUT_BG,
+            foreground=TEXT,
+            arrowcolor=TEXT,
+            background=SURFACE_ALT,
+            bordercolor=BORDER,
+            lightcolor=SURFACE_ALT,
+            darkcolor=SURFACE_ALT,
+            padding=(4, 2),
+        )
+        style.map(
+            "TSpinbox",
+            fieldbackground=[("disabled", "#0b1119")],
+            foreground=[("disabled", MUTED)],
+            arrowcolor=[("disabled", "#4f6074")],
+            background=[("active", "#243347"), ("disabled", "#111923")],
+        )
+        for orient in ("Vertical", "Horizontal"):
+            style.configure(
+                f"{orient}.TScrollbar",
+                background="#26374b",
+                troughcolor=INPUT_BG,
+                bordercolor=BG,
+                arrowcolor=MUTED,
+                lightcolor="#33495f",
+                darkcolor="#1a2635",
+            )
+            style.map(
+                f"{orient}.TScrollbar",
+                background=[("active", "#38546f")],
+                arrowcolor=[("active", "#ffffff")],
+            )
 
     def _build_ui(self) -> None:
         self.session_clock_var = tk.StringVar(value="Czas sesji: 00:00.000")
@@ -330,13 +580,39 @@ class CameraLapApp:
         self._build_statusbar()
 
     def _build_header(self) -> None:
-        header = ttk.Frame(self.root, padding=(10, 8, 10, 4))
+        header = ttk.Frame(self.root, padding=(10, 5, 10, 3))
         header.grid(row=0, column=0, sticky="ew")
-        for col in range(7):
+        for col in range(8):
             header.columnconfigure(col, weight=0)
-        header.columnconfigure(5, weight=1)
+        header.columnconfigure(6, weight=1)
 
-        ttk.Label(header, text="Kamera:").grid(row=0, column=0, sticky="w", padx=(0, 4))
+        # Logo / plakietka wyścigowa
+        brand = tk.Frame(header, bg=BG)
+        brand.grid(row=0, column=0, sticky="w", padx=(0, 12))
+        tk.Label(
+            brand,
+            image=self._icons.get("flag", 30, "#f1f5f9"),
+            bg=BG,
+            bd=0,
+        ).pack(side="left", padx=(0, 7))
+        tk.Label(
+            brand,
+            text="CAMERA LAP",
+            font=self._font_brand,
+            bg=BG,
+            fg="#f8fafc",
+        ).pack(side="left")
+        tk.Label(
+            brand,
+            text="RC TIMING",
+            font=self._font_brand_sub,
+            bg=ACCENT,
+            fg="#0b1017",
+            padx=5,
+            pady=2,
+        ).pack(side="left", padx=(7, 0))
+
+        ttk.Label(header, text="Kamera:").grid(row=0, column=1, sticky="w", padx=(0, 4))
 
         initial_indices = sorted(set(range(0, 4)) | {int(self.profile.camera_index)})
         self.camera_var = tk.StringVar(value=f"Kamera {self.profile.camera_index}")
@@ -347,30 +623,44 @@ class CameraLapApp:
             width=12,
             values=[f"Kamera {i}" for i in initial_indices],
         )
-        self.camera_combo.grid(row=0, column=1, sticky="w")
+        self.camera_combo.grid(row=0, column=2, sticky="w")
         self.camera_combo.bind("<<ComboboxSelected>>", self._on_camera_selected)
 
         self.refresh_cameras_btn = ttk.Button(
             header,
             text="Odśwież",
             command=self._refresh_cameras_clicked,
+            image=self._icons.get("refresh", 16, TEXT),
+            compound="left",
         )
-        self.refresh_cameras_btn.grid(row=0, column=2, padx=(4, 0))
+        self.refresh_cameras_btn.grid(row=0, column=3, padx=(4, 0))
 
-        self.connect_btn = ttk.Button(header, text="Połącz", command=self._toggle_camera)
-        self.connect_btn.grid(row=0, column=3, padx=(4, 0))
+        self.connect_btn = ttk.Button(
+            header,
+            text="Połącz",
+            command=self._toggle_camera,
+            image=self._icons.get("camera", 16, TEXT),
+            compound="left",
+        )
+        self.connect_btn.grid(row=0, column=4, padx=(4, 0))
 
-        self.freeze_btn = ttk.Button(header, text="Zamroź obraz", command=self._toggle_freeze)
-        self.freeze_btn.grid(row=0, column=4, padx=(4, 0))
+        self.freeze_btn = ttk.Button(
+            header,
+            text="Zamroź obraz",
+            command=self._toggle_freeze,
+            image=self._icons.get("snowflake", 16, "#7dd3fc"),
+            compound="left",
+        )
+        self.freeze_btn.grid(row=0, column=5, padx=(4, 0))
 
         ttk.Label(
             header,
-            text=f"Profil: {PROFILE_FILENAME}",
-            style="Muted.TLabel",
-        ).grid(row=0, column=6, sticky="e")
+            text=f"PROFIL  |  {PROFILE_FILENAME}",
+            style="Chip.TLabel",
+        ).grid(row=0, column=7, sticky="e")
 
         session_bar = ttk.Frame(header)
-        session_bar.grid(row=1, column=0, columnspan=7, sticky="ew", pady=(8, 0))
+        session_bar.grid(row=1, column=0, columnspan=8, sticky="ew", pady=(5, 0))
         session_bar.columnconfigure(3, weight=1)
 
         self.start_btn = ttk.Button(
@@ -378,6 +668,8 @@ class CameraLapApp:
             text="Start sesji",
             style="Accent.TButton",
             command=self._start_session,
+            image=self._icons.get("flag", 17, "#0b1017"),
+            compound="left",
         )
         self.start_btn.grid(row=0, column=0)
 
@@ -385,6 +677,8 @@ class CameraLapApp:
             session_bar,
             text="Pauza",
             command=self._toggle_pause,
+            image=self._icons.get("pause", 16, "#fbbf24"),
+            compound="left",
         )
         self.pause_btn.grid(row=0, column=1, padx=(6, 0))
 
@@ -393,13 +687,15 @@ class CameraLapApp:
             text="Zakończ sesję",
             style="Danger.TButton",
             command=self._stop_session,
+            image=self._icons.get("flag", 16, "#ffffff"),
+            compound="left",
         )
         self.stop_btn.grid(row=0, column=2, padx=(6, 0))
 
         self.clock_label = ttk.Label(
             session_bar,
             textvariable=self.session_clock_var,
-            font=self._font_clock,
+            style="Clock.TLabel",
         )
         self.clock_label.grid(row=0, column=4, sticky="e", padx=(10, 14))
 
@@ -462,6 +758,15 @@ class CameraLapApp:
         self.notebook.add(self.tab_race, text="Wyścig")
         self.notebook.add(self.tab_settings, text="Ustawienia")
 
+        self._tab_icons = {
+            self.tab_objects: self._icons.get("car", 16, "#ff9a52"),
+            self.tab_zone: self._icons.get("target", 16, "#22d3ee"),
+            self.tab_race: self._icons.get("flag", 16, "#f1f5f9"),
+            self.tab_settings: self._icons.get("gear", 16, "#9fb3c8"),
+        }
+        for tab, icon in self._tab_icons.items():
+            self.notebook.tab(tab, image=icon, compound="left")
+
         self._build_objects_tab()
         self._build_zone_tab()
         self._build_race_tab()
@@ -494,9 +799,14 @@ class CameraLapApp:
             padx=8,
             pady=4,
             font=self._font_bold,
-            bg="#e2e8f0",
-            fg="#334155",
-            wraplength=545,
+            image=self._icons.get("flag", 20, "#f1f5f9"),
+            compound="left",
+            bg="#16212e",
+            fg="#a9bdd2",
+            highlightthickness=1,
+            highlightbackground="#31445a",
+            highlightcolor="#31445a",
+            wraplength=505,
         )
         self.race_banner.grid(row=1, column=0, sticky="ew", pady=(5, 0))
         self.race_banner.grid_remove()
@@ -534,10 +844,10 @@ class CameraLapApp:
                 stretch=stretch,
             )
         self.results_tree.tag_configure(
-            "even", background="#ffffff", font=self._font_results
+            "even", background=ROW_EVEN, foreground=TEXT, font=self._font_results
         )
         self.results_tree.tag_configure(
-            "odd", background="#f8fafc", font=self._font_results
+            "odd", background=ROW_ODD, foreground=TEXT, font=self._font_results
         )
 
         scroll = ttk.Scrollbar(tree_frame, orient="vertical", command=self.results_tree.yview)
@@ -577,8 +887,10 @@ class CameraLapApp:
         self.objects_tree.heading("details", text="Szczegóły", anchor="w")
         self.objects_tree.column("#0", width=155, minwidth=110, stretch=False)
         self.objects_tree.column("details", width=250, minwidth=150, stretch=True)
-        self.objects_tree.tag_configure("car", font=self._font_bold)
-        self.objects_tree.tag_configure("sample", foreground="#475569")
+        self.objects_tree.tag_configure(
+            "car", font=self._font_bold, foreground=TEXT
+        )
+        self.objects_tree.tag_configure("sample", foreground=MUTED)
         self.objects_tree.bind("<<TreeviewSelect>>", self._on_object_selection_changed)
 
         obj_scroll = ttk.Scrollbar(
@@ -599,6 +911,8 @@ class CameraLapApp:
             buttons1,
             text="Dodaj auto",
             command=self._add_object,
+            image=self._icons.get("plus", 15, "#4ade80"),
+            compound="left",
         )
         self.add_object_btn.grid(row=0, column=0, sticky="ew", padx=(0, 3))
 
@@ -606,6 +920,8 @@ class CameraLapApp:
             buttons1,
             text="Dodaj kolor",
             command=self._add_color,
+            image=self._icons.get("palette", 16, "#f1f5f9"),
+            compound="left",
         )
         self.add_color_btn.grid(row=0, column=1, sticky="ew", padx=(3, 0))
 
@@ -618,6 +934,8 @@ class CameraLapApp:
             buttons2,
             text="Zmień nazwę",
             command=self._rename_selected,
+            image=self._icons.get("edit", 15, "#7dd3fc"),
+            compound="left",
         )
         self.rename_object_btn.grid(row=0, column=0, sticky="ew", padx=(0, 3))
 
@@ -625,6 +943,8 @@ class CameraLapApp:
             buttons2,
             text="Usuń zaznaczone",
             command=self._remove_selected,
+            image=self._icons.get("trash", 15, "#f87171"),
+            compound="left",
         )
         self.remove_object_btn.grid(row=0, column=1, sticky="ew", padx=(3, 0))
 
@@ -665,6 +985,8 @@ class CameraLapApp:
             buttons,
             text="Zaznacz strefę",
             command=self._start_zone_selection,
+            image=self._icons.get("target", 15, "#22d3ee"),
+            compound="left",
         )
         self.zone_select_btn.grid(row=0, column=0, sticky="ew", padx=(0, 3))
 
@@ -672,6 +994,8 @@ class CameraLapApp:
             buttons,
             text="Usuń strefę",
             command=self._remove_zone,
+            image=self._icons.get("trash", 15, "#f87171"),
+            compound="left",
         )
         self.zone_remove_btn.grid(row=0, column=1, sticky="ew", padx=(3, 0))
 
@@ -992,6 +1316,8 @@ class CameraLapApp:
             tab,
             text="Przywróć domyślne",
             command=self._reset_settings,
+            image=self._icons.get("refresh", 15, TEXT),
+            compound="left",
         )
         self.reset_settings_btn.grid(row=1, column=0, sticky="w", pady=(4, 0))
 
@@ -1053,6 +1379,8 @@ class CameraLapApp:
             status,
             text="Anuluj zaznaczanie (Esc)",
             command=self._cancel_selection,
+            image=self._icons.get("cross", 14, "#fbbf24"),
+            compound="left",
         )
         self.mode_cancel_btn.grid(row=0, column=1, sticky="e", padx=(8, 0))
         self.mode_cancel_btn.grid_remove()
@@ -1542,12 +1870,17 @@ class CameraLapApp:
         canvas_h = self.canvas.winfo_height()
         if canvas_w < 20 or canvas_h < 20:
             return
+        self.canvas.create_image(
+            canvas_w / 2,
+            canvas_h / 2 - 78,
+            image=self._icons.get("flag", 62, "#7d8ea3"),
+        )
         self.canvas.create_text(
             canvas_w / 2,
-            canvas_h / 2 - 10,
+            canvas_h / 2 - 24,
             text=title,
             anchor="s",
-            fill="#e2e8f0",
+            fill="#e8eef5",
             font=self._font_h2,
             justify="center",
             width=max(240, canvas_w - 60),
@@ -1555,10 +1888,10 @@ class CameraLapApp:
         if subtitle:
             self.canvas.create_text(
                 canvas_w / 2,
-                canvas_h / 2 + 10,
+                canvas_h / 2 - 8,
                 text=subtitle,
                 anchor="n",
-                fill="#94a3b8",
+                fill="#8ea0b5",
                 font=self._font_normal,
                 justify="center",
                 width=max(220, canvas_w - 80),
@@ -2731,7 +3064,7 @@ class CameraLapApp:
                 self.session_state_var.set(f"Stan: start za {self._countdown_step}...")
             else:
                 self.session_state_var.set("Stan: start!")
-            self.state_label.configure(foreground="#b45309")
+            self.state_label.configure(foreground="#fbbf24")
             self.pause_btn.configure(text="Pauza")
             return
 
@@ -2744,16 +3077,25 @@ class CameraLapApp:
             color = MUTED
         elif state == SessionState.RUNNING:
             self.session_state_var.set("Stan: pomiar")
-            color = "#15803d"
+            color = "#4ade80"
         elif state == SessionState.PAUSED:
             self.session_state_var.set("Stan: pauza")
-            color = "#b45309"
+            color = "#fbbf24"
         else:
             self.session_state_var.set("Stan: zakończona")
             color = MUTED
 
         self.state_label.configure(foreground=color)
-        self.pause_btn.configure(text="Wznów" if state == SessionState.PAUSED else "Pauza")
+        paused = state == SessionState.PAUSED
+        self.pause_btn.configure(
+            text="Wznów" if paused else "Pauza",
+            image=self._icons.get("play" if paused else "pause", 16, "#fbbf24"),
+        )
+
+    def _style_race_banner(self, bg: str, fg: str, border: str) -> None:
+        self.race_banner.configure(
+            bg=bg, fg=fg, highlightbackground=border, highlightcolor=border
+        )
 
     def _race_target_for_table(self) -> int | None:
         if self.race_controller is not None and self.race_controller.enabled:
@@ -2784,7 +3126,7 @@ class CameraLapApp:
                 return
             mode_label = RACE_MODE_LABELS.get(mode, mode)
             self.race_banner_var.set(f"Wyścig: {target_laps} okr. | {mode_label}")
-            self.race_banner.configure(bg="#e2e8f0", fg="#334155")
+            self._style_race_banner("#16212e", "#a9bdd2", "#31445a")
             self.race_banner.grid()
             return
 
@@ -2793,9 +3135,9 @@ class CameraLapApp:
                 outcome = controller.outcome
                 self.race_banner_var.set(outcome.message)
                 if outcome.completed:
-                    self.race_banner.configure(bg="#fef3c7", fg="#854d0e")
+                    self._style_race_banner("#35290b", "#fde68a", "#b8860b")
                 else:
-                    self.race_banner.configure(bg="#f1f5f9", fg="#475569")
+                    self._style_race_banner("#1a2431", "#a9bdd2", "#3a4a5e")
                 self.race_banner.grid()
                 return
 
@@ -2806,15 +3148,17 @@ class CameraLapApp:
             )
             if state == SessionState.PAUSED:
                 text += " (pauza)"
+                self._style_race_banner("#30260c", "#fbbf24", "#a16207")
+            else:
+                self._style_race_banner("#0d2a33", "#67e8f9", "#155e6b")
             self.race_banner_var.set(text)
-            self.race_banner.configure(bg="#dbeafe", fg="#1e3a8a")
             self.race_banner.grid()
             return
 
         if race.enabled and state == SessionState.IDLE:
             mode_label = RACE_MODE_LABELS.get(race.mode, race.mode)
             self.race_banner_var.set(f"Wyścig: {race.laps} okr. | {mode_label}")
-            self.race_banner.configure(bg="#e2e8f0", fg="#334155")
+            self._style_race_banner("#16212e", "#a9bdd2", "#31445a")
             self.race_banner.grid()
             return
 
@@ -2911,18 +3255,38 @@ class CameraLapApp:
         camera_enabled = can_camera and (not scanning)
         self.camera_combo.configure(state="readonly" if camera_enabled else "disabled")
         self.refresh_cameras_btn.configure(state="normal" if camera_enabled else "disabled")
-        self.connect_btn.configure(text="Rozłącz" if connected else "Połącz")
+        self.connect_btn.configure(
+            text="Rozłącz" if connected else "Połącz",
+            image=self._icons.get(
+                "camera_off" if connected else "camera",
+                16,
+                "#f87171" if connected else "#4ade80",
+            ),
+        )
         self.connect_btn.configure(state="normal" if can_camera else "disabled")
 
-        self.freeze_btn.configure(text="Wznów obraz" if self._frozen else "Zamroź obraz")
+        self.freeze_btn.configure(
+            text="Wznów obraz" if self._frozen else "Zamroź obraz",
+            image=self._icons.get(
+                "play" if self._frozen else "snowflake", 16, "#7dd3fc"
+            ),
+        )
         can_freeze = (not busy) and (not selecting) and (self._frozen or has_frame)
         self.freeze_btn.configure(state="normal" if can_freeze else "disabled")
 
         self.start_btn.configure(state="disabled" if busy else "normal")
         self.pause_btn.configure(state="normal" if active else "disabled")
-        self.pause_btn.configure(text="Wznów" if state == SessionState.PAUSED else "Pauza")
+        self.pause_btn.configure(
+            text="Wznów" if state == SessionState.PAUSED else "Pauza",
+            image=self._icons.get(
+                "play" if state == SessionState.PAUSED else "pause", 16, "#fbbf24"
+            ),
+        )
         self.stop_btn.configure(state="normal" if busy else "disabled")
-        self.stop_btn.configure(text="Anuluj start" if countdown else "Zakończ sesję")
+        self.stop_btn.configure(
+            text="Anuluj start" if countdown else "Zakończ sesję",
+            image=self._icons.get("cross" if countdown else "flag", 16, "#ffffff"),
+        )
 
         edit_ok = (not busy) and (not selecting)
         object_id, _ = self._selected_object_id()
@@ -2975,9 +3339,9 @@ class CameraLapApp:
     def set_status(self, text: str, kind: str = "info") -> None:
         colors = {
             "info": TEXT,
-            "ok": "#166534",
-            "warn": "#92400e",
-            "error": "#b91c1c",
+            "ok": "#4ade80",
+            "warn": "#fbbf24",
+            "error": "#f87171",
         }
         try:
             self.status_var.set(text)

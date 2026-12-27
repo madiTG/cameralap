@@ -20,7 +20,9 @@ zaznaczonych raz na podglądzie. Program działa na Windows i Ubuntu.
   wyścigu jest automatycznie ustalany po pierwszym przejściu i obowiązuje do
   końca sesji,
 - tabela wyników na żywo: liczba okrążeń, ostatnie okrążenie, najlepsze,
-  aktualnie mierzone okrążenie i czas łączny,
+  aktualnie mierzone okrążenie i czas łączny (duża, czytelna czcionka),
+- ciemny motyw wyścigowy z pomarańczowo-czerwonymi akcentami, szachownicą,
+  ikonami przycisków i zakładek (rysowanymi programowo, bez plików graficznych),
 - tryb wyścigu z ustawianym dystansem (np. 20 okrążeń) i dwoma trybami:
   **Kto pierwszy** oraz **Najlepszy czas** (najkrótsze pojedyncze okrążenie),
 - baner z ustawieniami wyścigu, aktualnym liderem i wynikiem końcowym,
@@ -323,10 +325,12 @@ cameralap/
   sound.py              # generowanie tonów WAV i odtwarzanie startera
   storage.py            # profil JSON i raport tekstowy sesji
   timing.py             # pomiar czasu, okrążenia, strefa, tryby wyścigu
+  ui_icons.py           # programowo rysowane ikony interfejsu (Pillow)
 tests/
   test_colors.py
   test_models_storage.py
   test_race.py
   test_sound.py
   test_timing.py
+  test_ui_icons.py
 ```
