@@ -76,6 +76,7 @@ class ModelsTests(unittest.TestCase):
         obj = TrackedObject(name="Auto Żółć", colors=[sample])
         profile = Profile(
             camera_index=2,
+            camera_fps=60,
             zone=ActivationZone(0.1, 0.2, 0.3, 0.9),
             objects=[obj],
             detection=DetectionSettings(hue_tolerance=14, sv_margin=50),
@@ -92,6 +93,7 @@ class ModelsTests(unittest.TestCase):
         restored = Profile.from_dict(json.loads(json.dumps(profile.to_dict())))
 
         self.assertEqual(restored.camera_index, 2)
+        self.assertEqual(restored.camera_fps, 60)
         self.assertEqual(len(restored.objects), 1)
         self.assertEqual(restored.objects[0].id, obj.id)
         self.assertEqual(restored.objects[0].name, "Auto Żółć")
@@ -122,6 +124,14 @@ class ModelsTests(unittest.TestCase):
         self.assertNotIn(":", profile.objects[1].id)
         self.assertEqual(profile.detection.hue_tolerance, 12)
 
+    def test_profile_fps_defaults_and_clamps(self) -> None:
+        legacy = Profile.from_dict({"camera_index": 0})
+        self.assertEqual(legacy.camera_fps, 30)
+        self.assertEqual(Profile.from_dict({"camera_fps": "zły"}).camera_fps, 30)
+        self.assertEqual(Profile.from_dict({"camera_fps": 1000}).camera_fps, 240)
+        self.assertEqual(Profile.from_dict({"camera_fps": 1}).camera_fps, 5)
+        self.assertEqual(Profile(camera_fps=60).to_dict()["camera_fps"], 60)
+
     def test_profile_rejects_non_object(self) -> None:
         with self.assertRaises(ValueError):
             Profile.from_dict([1, 2, 3])
@@ -135,6 +145,7 @@ class StorageTests(unittest.TestCase):
 
             profile = Profile(
                 camera_index=1,
+                camera_fps=60,
                 zone=ActivationZone(0.2, 0.2, 0.4, 0.8),
                 objects=[
                     TrackedObject(
@@ -153,6 +164,7 @@ class StorageTests(unittest.TestCase):
             self.assertIsNotNone(loaded)
             assert loaded is not None
             self.assertEqual(loaded.camera_index, 1)
+            self.assertEqual(loaded.camera_fps, 60)
             self.assertEqual(loaded.objects[0].colors[0].name, "niebieski")
             self.assertTrue(loaded.saved_at)
 

@@ -26,6 +26,8 @@ zaznaczonych raz na podglądzie. Program działa na Windows i Ubuntu.
 - sterowanie parametrami kamery w zakładce **Kamera**: zoom, ostrość/autofokus,
   ekspozycja/auto ekspozycja, czułość/ISO (Gain), balans bieli/auto WB,
   jasność, kontrast, nasycenie, ostrość obrazu i gamma (zależnie od sprzętu),
+- wybór **FPS kamery** (15, 25, 30, 50, 60, 120; domyślnie 30) z zapisem
+  w profilu i automatycznym trybem MJPG powyżej 30 FPS,
 - tryb wyścigu z ustawianym dystansem (np. 20 okrążeń) i dwoma trybami:
   **Kto pierwszy** oraz **Najlepszy czas** (najkrótsze pojedyncze okrążenie),
 - baner z ustawieniami wyścigu, aktualnym liderem i wynikiem końcowym,
@@ -150,6 +152,11 @@ Jeśli kamera nie jest widoczna, sprawdź `ls -la /dev/video*`.
    Blokadę można wyłączyć - wtedy liczone są przejazdy w obu kierunkach.
 6. **Kamera (parametry).** W zakładce **Kamera** możesz na żywo zmieniać
    parametry kamery udostępniane przez OpenCV:
+   - **FPS kamery** - wybór 15, 25, 30, 50, 60 lub 120 FPS (domyślnie 30).
+     Zmiana FPS ponownie łączy kamerę. Dla wartości powyżej 30 FPS aplikacja
+     najpierw prosi o kompresję MJPG (zwykle potrzebną przy USB 2.0).
+     Rzeczywisty FPS widać na pasku informacyjnym kamery; jeśli jest wyraźnie
+     niższy od wybranego, pojawi się ostrzeżenie.
    - **Auto ekspozycja**, **Auto balans bieli**, **Autofokus** - przełączniki
      trybów automatycznych; przy włączonym trybie automatycznym powiązany suwak
      jest blokowany,
@@ -208,9 +215,10 @@ roboczy procesu; skrypty `run_windows.bat` i `run_ubuntu.sh` nie zmieniają go):
 - `profil_sesji.json` - profil sesji zapisywany automatycznie obok raportów:
   autka, próbki kolorów, obszar aktywacji, parametry wykrywania, grace period,
   ustawienia wyścigu (włączenie, liczba okrążeń, tryb, dźwiękowy starter,
-  blokada kierunku) oraz wybrana kamera. Parametry kamery (zoom, ekspozycja,
-  balans bieli itd.) nie są zapisywane w profilu - po podłączeniu aplikacja
-  odczytuje ich aktualny stan z kamery (sprzęt zwykle pamięta ustawienia).
+  blokada kierunku), wybrana kamera oraz jej **FPS** (`camera_fps`, domyślnie
+  30). Parametry kamery (zoom, ekspozycja, balans bieli itd.) nie są zapisywane
+  w profilu - po podłączeniu aplikacja odczytuje ich aktualny stan z kamery
+  (sprzęt zwykle pamięta ustawienia).
   Przy następnym uruchomieniu profil jest wczytywany automatycznie, więc autek
   nie trzeba rejestrować od nowa. Aby zacząć od pustej konfiguracji, wystarczy
   usunąć lub zmienić nazwę tego pliku.
@@ -280,6 +288,13 @@ Przykładowy fragment raportu:
   **Odczytaj z kamery** ponownie odczytuje wartości i pozwala spróbować
   ponownie. Komunikaty OpenCV podczas odczytu i zapisu właściwości są na ten
   czas wyciszane, żeby terminal nie był zalewany ostrzeżeniami.
+- **FPS i MJPG.** Kamera jest otwierana w rozdzielczości 1280x720 z wybranym
+  FPS. Powyżej 30 FPS aplikacja najpierw ustawia FOURCC `MJPG`, bo przy USB 2.0
+  tryb 60 FPS w 720p zwykle wymaga kompresji. Rzeczywisty FPS jest mierzony
+  z odstępów klatek; jeśli po chwili jest niższy niż 80% wybranego, aplikacja
+  pokazuje jednorazowe ostrzeżenie. Na Ubuntu listę dostępnych trybów
+  (rozdzielczość, FPS, MJPG/YUYV) pokazuje
+  `v4l2-ctl --device /dev/video0 --list-formats-ext`.
 
 ## Ważne wskazówki i ograniczenia
 
@@ -353,6 +368,12 @@ Przykładowy fragment raportu:
   dostarcza własne narzędzie do ustawiania zoomu/ekspozycji, ustaw tam
   parametry przed uruchomieniem pomiaru. Przycisk **Odczytaj z kamery**
   odświeża wartości i ponownie włącza kontrolki po wcześniejszym odrzuceniu.
+- **Wybrany FPS nie jest osiągany (np. 60 FPS, a kamera działa ~30 FPS).**
+  Sprawdź `v4l2-ctl --device /dev/video0 --list-formats-ext`: tryb 60 FPS
+  zwykle jest dostępny tylko przy 720p i kompresji MJPG (aplikacja prosi
+  o MJPG automatycznie powyżej 30 FPS) albo tylko w niższej rozdzielczości.
+  Kamera może też być podłączona przez wolny port USB 2.0 / hub. Wybierz
+  najwyższy FPS, który kamera faktycznie oferuje w 1280x720.
 - **Błędy V4L2 przy przesuwaniu suwaków na Ubuntu** (np. `VIDIOC_S_CTRL:
   Invalid argument`, `Unsupported property`, `VIDIOC_G_CTRL`). Aplikacja
   wykrywa dostępne kontrolki i ich zakresy natywnie przez `VIDIOC_QUERYCTRL`,

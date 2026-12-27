@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
 
-PROFILE_VERSION = 4
+PROFILE_VERSION = 5
 
 RACE_MODE_FIRST_TO_FINISH = "first_to_finish"
 RACE_MODE_BEST_LAP = "best_lap"
@@ -325,6 +325,7 @@ class Profile:
 
     version: int = PROFILE_VERSION
     camera_index: int = 0
+    camera_fps: int = 30
     zone: ActivationZone | None = None
     objects: list[TrackedObject] = field(default_factory=list)
     detection: DetectionSettings = field(default_factory=DetectionSettings)
@@ -342,6 +343,7 @@ class Profile:
         return {
             "version": PROFILE_VERSION,
             "camera_index": int(max(0, self.camera_index)),
+            "camera_fps": int(clamp(int(self.camera_fps), 5, 240)),
             "zone": self.zone.to_dict() if self.zone is not None else None,
             "objects": [obj.to_dict() for obj in self.objects],
             "detection": self.detection.to_dict(),
@@ -356,6 +358,7 @@ class Profile:
             raise ValueError("Profil musi być obiektem JSON.")
 
         camera_index = int(clamp(_safe_int(data, "camera_index", 0), 0, 99))
+        camera_fps = int(clamp(_safe_int(data, "camera_fps", 30), 5, 240))
 
         zone: ActivationZone | None = None
         raw_zone = data.get("zone")
@@ -382,6 +385,7 @@ class Profile:
         return cls(
             version=PROFILE_VERSION,
             camera_index=camera_index,
+            camera_fps=camera_fps,
             zone=zone,
             objects=objects,
             detection=DetectionSettings.from_dict(data.get("detection")),

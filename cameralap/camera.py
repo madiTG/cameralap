@@ -398,7 +398,14 @@ class CameraStream:
             self._set_state("error", message)
 
     def _configure_capture(self, capture: cv2.VideoCapture) -> None:
-        """Ustawia preferowaną rozdzielczość; kamera może wybrać najbliższą."""
+        """Ustawia rozdzielczość i FPS; powyżej 30 FPS próbuje MJPG (USB 2.0)."""
+        if self._requested_fps > 30.5:
+            try:
+                capture.set(
+                    cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG")
+                )
+            except Exception:
+                pass
         for prop, value in (
             (cv2.CAP_PROP_FRAME_WIDTH, self._requested_width),
             (cv2.CAP_PROP_FRAME_HEIGHT, self._requested_height),

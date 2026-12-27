@@ -69,6 +69,7 @@ from .ui_icons import IconSet
 DASH = "--:--.---"
 COUNTDOWN_STEP_MS = 1000
 START_FLASH_SECONDS = 0.9
+CAMERA_FPS_OPTIONS = (15, 25, 30, 50, 60, 120)
 
 # Paleta "racing dark"
 BG = "#0d131c"
@@ -197,6 +198,7 @@ class CameraLapApp:
             spec.key: spec.default >= 0.5 for spec in TOGGLE_SPECS
         }
         self._camera_controls_syncing = False
+        self._fps_mismatch_warned = False
 
         self._scale_widgets: dict[str, tuple] = {}
         self._icons = IconSet(self.root)
@@ -1437,8 +1439,39 @@ class CameraLapApp:
         inner.columnconfigure(0, weight=1)
         inner.columnconfigure(1, weight=1)
 
+        fps_bar = ttk.Frame(inner)
+        fps_bar.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 7))
+        fps_bar.columnconfigure(2, weight=1)
+        ttk.Label(fps_bar, text="FPS kamery:").grid(
+            row=0, column=0, sticky="w", padx=(0, 6)
+        )
+        initial_fps = int(self.profile.camera_fps)
+        fps_choices = sorted(set(CAMERA_FPS_OPTIONS) | {initial_fps})
+        self.camera_fps_var = tk.StringVar(value=f"{initial_fps} FPS")
+        self.camera_fps_combo = ttk.Combobox(
+            fps_bar,
+            textvariable=self.camera_fps_var,
+            state="readonly",
+            width=8,
+            values=[f"{fps} FPS" for fps in fps_choices],
+        )
+        self.camera_fps_combo.grid(row=0, column=1, sticky="w")
+        self.camera_fps_combo.bind(
+            "<<ComboboxSelected>>", self._on_camera_fps_selected
+        )
+        ttk.Label(
+            fps_bar,
+            text=(
+                "Zmiana FPS ponownie łączy kamerę. Tryby 60/120 FPS wymagają "
+                "wsparcia kamery (zwykle trybu MJPG)."
+            ),
+            style="Muted.TLabel",
+            wraplength=340,
+            justify="left",
+        ).grid(row=0, column=2, sticky="w", padx=(10, 0))
+
         toggles_frame = ttk.Frame(inner)
-        toggles_frame.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        toggles_frame.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 8))
         for index, spec in enumerate(TOGGLE_SPECS):
             var = tk.BooleanVar(value=spec.default >= 0.5)
             self._camera_toggle_vars[spec.key] = var
@@ -1453,9 +1486,9 @@ class CameraLapApp:
         toggles_frame.columnconfigure(3, weight=1)
 
         left = ttk.Frame(inner)
-        left.grid(row=1, column=0, sticky="nsew", padx=(0, 8))
+        left.grid(row=2, column=0, sticky="nsew", padx=(0, 8))
         right = ttk.Frame(inner)
-        right.grid(row=1, column=1, sticky="nsew", padx=(8, 0))
+        right.grid(row=2, column=1, sticky="nsew", padx=(8, 0))
         left.columnconfigure(0, weight=1)
         right.columnconfigure(0, weight=1)
 
@@ -1515,7 +1548,7 @@ class CameraLapApp:
                 row += 1
 
         bottom = ttk.Frame(inner)
-        bottom.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        bottom.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(4, 0))
         bottom.columnconfigure(1, weight=1)
         self.camera_read_btn = ttk.Button(
             bottom,
@@ -1543,7 +1576,7 @@ class CameraLapApp:
             style="Muted.TLabel",
             wraplength=530,
             justify="left",
-        ).grid(row=3, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        ).grid(row=4, column=0, columnspan=2, sticky="ew", pady=(8, 0))
 
         self._reset_camera_controls_panel()
 
@@ -1561,6 +1594,61 @@ class CameraLapApp:
         self.camera_controls_status_var.set(
             "Podłącz kamerę, aby odczytać i regulować parametry."
         )
+
+    def _sync_camera_fps_from_profile(self) -> None:
+        if not hasattr(self, "camera_fps_var"):
+            return
+        fps = int(self.profile.camera_fps)
+        values = sorted(set(CAMERA_FPS_OPTIONS) | {fps})
+        self.camera_fps_combo["values"] = [f"{item} FPS" for item in values]
+        self.camera_fps_var.set(f"{fps} FPS")
+
+    def _camera_fps_from_ui(self) -> int:
+        text = self.camera_fps_var.get()
+        digits = "".join(ch for ch in text if ch.isdigit())
+        if digits:
+            return int(digits)
+        return int(self.profile.camera_fps)
+
+    def _on_camera_fps_selected(self, _event=None) -> None:
+        fps = self._camera_fps_from_ui()
+        if not (5 <= fps <= 240):
+            fps = 30
+            self.camera_fps_var.set("30 FPS")
+        if int(self.profile.camera_fps) == fps:
+            return
+        was_connected = self.camera is not None
+        self.profile.camera_fps = fps
+        self._schedule_profile_save()
+        if was_connected:
+            index = (
+                self._camera_index_connected
+                if self._camera_index_connected is not None
+                else self._camera_index_from_ui()
+            )
+            self.set_status(
+                f"Zmiana FPS na {fps} — ponowne łączenie z kamerą {index}...",
+                "info",
+            )
+            self._connect_camera(index)
+        else:
+            self.set_status(f"Ustawiono {fps} FPS dla kamery.", "info")
+        self._update_action_states()
+
+    def _check_camera_fps_mismatch(self, snap: CameraSnapshot) -> None:
+        if self._fps_mismatch_warned or snap.fps <= 0.0:
+            return
+        requested = int(self.profile.camera_fps)
+        if requested < 45:
+            return
+        if snap.fps < requested * 0.8:
+            self._fps_mismatch_warned = True
+            message = (
+                f"Kamera działa z ~{snap.fps:.0f} FPS, mimo żądania {requested} FPS. "
+                "Sprawdź tryb kamery lub wybierz niższą wartość FPS."
+            )
+            self.camera_controls_status_var.set(message)
+            self.set_status(message, "warn")
 
     @staticmethod
     def _camera_controls_signature_for(snap: CameraSnapshot) -> tuple:
@@ -1925,6 +2013,7 @@ class CameraLapApp:
     def _populate_from_profile(self) -> None:
         self._sync_scales_from_profile()
         self._sync_race_controls_from_profile()
+        self._sync_camera_fps_from_profile()
         self.timer.min_lap_time = self.profile.timing.min_lap_time
         self.timer.set_objects(self.profile.objects)
         self._refresh_objects_tree()
@@ -2144,14 +2233,18 @@ class CameraLapApp:
         self._view = None
         self._last_frame_seq = -1
         self._last_camera_state = "connecting"
+        self._fps_mismatch_warned = False
+        fps = int(self.profile.camera_fps)
         self._reset_camera_controls_panel()
-        self.camera_controls_status_var.set(f"Łączenie z kamerą {index}...")
+        self.camera_controls_status_var.set(
+            f"Łączenie z kamerą {index} ({fps} FPS)..."
+        )
 
         self.profile.camera_index = index
         self._set_camera_combo_value(index)
         self._schedule_profile_save()
 
-        stream = CameraStream(index)
+        stream = CameraStream(index, fps=float(fps))
         self.camera = stream
         self._camera_index_connected = index
         self._camera_snapshot = CameraSnapshot(None, 0, "connecting", "", 0.0, 0, 0)
@@ -2160,7 +2253,7 @@ class CameraLapApp:
         self._draw_placeholder("Łączenie z kamerą...", "Oczekiwanie na obraz z kamery.")
         self.camera_info_var.set(f"Kamera {index}: łączenie...")
         self._camera_info_text = ""
-        self.set_status(f"Łączenie z kamerą {index}...", "info")
+        self.set_status(f"Łączenie z kamerą {index} ({fps} FPS)...", "info")
         self._update_action_states()
 
     def _stop_camera_worker(self) -> None:
@@ -2270,6 +2363,7 @@ class CameraLapApp:
                     )
 
         self._sync_camera_controls_from_process(snap)
+        self._check_camera_fps_mismatch(snap)
 
         if snap.seq != self._last_frame_seq:
             self._last_frame_seq = snap.seq
@@ -3790,6 +3884,10 @@ class CameraLapApp:
         can_camera = (not running) and (not selecting) and (not countdown)
         camera_enabled = can_camera and (not scanning)
         self.camera_combo.configure(state="readonly" if camera_enabled else "disabled")
+        if hasattr(self, "camera_fps_combo"):
+            self.camera_fps_combo.configure(
+                state="readonly" if camera_enabled else "disabled"
+            )
         self.refresh_cameras_btn.configure(state="normal" if camera_enabled else "disabled")
         self.connect_btn.configure(
             text="Rozłącz" if connected else "Połącz",

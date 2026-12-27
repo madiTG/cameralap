@@ -440,6 +440,30 @@ class CameraStreamControlsTests(unittest.TestCase):
             finally:
                 stream.stop()
 
+    def test_high_fps_requests_mjpg_and_sets_requested_fps(self):
+        stream = camera_module.CameraStream(0, fps=60.0)
+        stream.start()
+        try:
+            self._wait_live(stream)
+            capture = FakeVideoCapture.instances[-1]
+            mjpg = float(cv2.VideoWriter_fourcc(*"MJPG"))
+            self.assertIn((cv2.CAP_PROP_FOURCC, mjpg), capture.set_calls)
+            self.assertIn((cv2.CAP_PROP_FPS, 60.0), capture.set_calls)
+        finally:
+            stream.stop()
+
+        stream30 = camera_module.CameraStream(0, fps=30.0)
+        stream30.start()
+        try:
+            self._wait_live(stream30)
+            capture30 = FakeVideoCapture.instances[-1]
+            self.assertNotIn(
+                cv2.CAP_PROP_FOURCC, [prop for prop, _ in capture30.set_calls]
+            )
+            self.assertIn((cv2.CAP_PROP_FPS, 30.0), capture30.set_calls)
+        finally:
+            stream30.stop()
+
     def test_snapshot_defaults_keep_legacy_constructor_compatible(self):
         snap = camera_module.CameraSnapshot(None, 0, "stopped", "", 0.0, 0, 0)
         self.assertEqual(snap.controls, {})
