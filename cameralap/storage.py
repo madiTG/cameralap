@@ -135,6 +135,7 @@ class SessionLogger:
             )
         else:
             race_text = "wyłączony"
+        starter_text = "5-4-3-2-1-START" if race.starter_enabled else "wyłączony"
 
         lines = [
             "CAMERA LAP - RAPORT SESJI",
@@ -146,6 +147,7 @@ class SessionLogger:
             f"Min. czas okr.   : {profile.timing.normalized().min_lap_time:.2f} s",
             f"Tolerancja barwy : +/-{profile.detection.normalized().hue_tolerance} (HSV)",
             f"Wyścig          : {race_text}",
+            f"Starter          : {starter_text}",
             "",
             "Autka i próbki kolorów:",
         ]

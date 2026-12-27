@@ -29,6 +29,13 @@ from .models import (
     TrackedObject,
     clamp,
 )
+from .sound import (
+    COUNTDOWN_TONE_HZ,
+    COUNTDOWN_TONE_MS,
+    START_TONE_HZ,
+    START_TONE_MS,
+    TonePlayer,
+)
 from .storage import (
     PROFILE_FILENAME,
     SessionLogger,
@@ -49,6 +56,8 @@ from .timing import (
 )
 
 DASH = "--:--.---"
+COUNTDOWN_STEP_MS = 1000
+START_FLASH_SECONDS = 0.9
 
 BG = "#edf1f6"
 PANEL_BG = "#ffffff"
@@ -148,6 +157,13 @@ class CameraLapApp:
         self._closing = False
         self._suppress_crossings_once = False
 
+        # Dźwiękowy starter (5, 4, 3, 2, 1, START)
+        self.sound = TonePlayer()
+        self._countdown_active = False
+        self._countdown_step = 0
+        self._countdown_after_id: str | None = None
+        self._start_flash_until = 0.0
+
         self._scale_widgets: dict[str, tuple] = {}
 
         self._configure_style_and_fonts()
@@ -189,6 +205,7 @@ class CameraLapApp:
         self._font_bold = tkfont.Font(root=self.root, family=family, size=10, weight="bold")
         self._font_h2 = tkfont.Font(root=self.root, family=family, size=12, weight="bold")
         self._font_clock = tkfont.Font(root=self.root, family=family, size=14, weight="bold")
+        self._countdown_font = tkfont.Font(root=self.root, family=family, size=64, weight="bold")
         self._overlay_font = tkfont.Font(root=self.root, family=family, size=9, weight="bold")
         self._overlay_badge_font = tkfont.Font(root=self.root, family=family, size=10, weight="bold")
 
@@ -659,6 +676,7 @@ class CameraLapApp:
         self.race_enabled_var = tk.BooleanVar(value=race.enabled)
         self.race_laps_var = tk.StringVar(value=str(race.laps))
         self.race_mode_var = tk.StringVar(value=race.mode)
+        self.starter_enabled_var = tk.BooleanVar(value=race.starter_enabled)
         self.race_info_var = tk.StringVar(value="")
 
         self.race_enabled_check = ttk.Checkbutton(
@@ -723,6 +741,14 @@ class CameraLapApp:
             justify="left",
         ).grid(row=5, column=0, sticky="ew", padx=(22, 0))
 
+        self.starter_enabled_check = ttk.Checkbutton(
+            tab,
+            text="Dźwiękowy starter: 5, 4, 3, 2, 1, START",
+            variable=self.starter_enabled_var,
+            command=self._on_starter_enabled_changed,
+        )
+        self.starter_enabled_check.grid(row=6, column=0, sticky="w", pady=(10, 0))
+
         self.race_info_label = ttk.Label(
             tab,
             textvariable=self.race_info_var,
@@ -730,32 +756,34 @@ class CameraLapApp:
             wraplength=440,
             justify="left",
         )
-        self.race_info_label.grid(row=6, column=0, sticky="ew", pady=(8, 0))
+        self.race_info_label.grid(row=7, column=0, sticky="ew", pady=(6, 0))
 
-        ttk.Label(
-            tab,
-            text="Ustawienia wyścigu można zmieniać przed startem sesji.",
-            style="Muted.TLabel",
-            wraplength=440,
-            justify="left",
-        ).grid(row=7, column=0, sticky="ew", pady=(4, 0))
+    def _race_locked(self) -> bool:
+        return self.timer.is_active or self._countdown_active
 
     def _on_race_enabled_changed(self) -> None:
-        if self.timer.is_active:
+        if self._race_locked():
             self._sync_race_controls_from_profile()
             return
         self.profile.race.enabled = bool(self.race_enabled_var.get())
         self._on_race_settings_changed()
 
     def _on_race_mode_changed(self) -> None:
-        if self.timer.is_active:
+        if self._race_locked():
             self._sync_race_controls_from_profile()
             return
         self.profile.race.mode = self.race_mode_var.get()
         self._on_race_settings_changed()
 
+    def _on_starter_enabled_changed(self) -> None:
+        if self._race_locked():
+            self._sync_race_controls_from_profile()
+            return
+        self.profile.race.starter_enabled = bool(self.starter_enabled_var.get())
+        self._on_race_settings_changed()
+
     def _on_race_laps_text_changed(self, *_args) -> None:
-        if self._loading_controls or self.timer.is_active:
+        if self._loading_controls or self._race_locked():
             return
         text = self.race_laps_var.get().strip()
         if not text.isdigit():
@@ -766,7 +794,7 @@ class CameraLapApp:
             self._on_race_settings_changed()
 
     def _on_race_laps_focus_out(self, _event=None) -> None:
-        if self.timer.is_active:
+        if self._race_locked():
             return
         self.profile.race = self.profile.race.normalized()
         self._loading_controls = True
@@ -777,7 +805,7 @@ class CameraLapApp:
         self._on_race_settings_changed()
 
     def _on_race_settings_changed(self) -> None:
-        if self.timer.is_active:
+        if self._race_locked():
             self._sync_race_controls_from_profile()
             return
         self.profile.race = self.profile.race.normalized()
@@ -795,6 +823,7 @@ class CameraLapApp:
             self.race_enabled_var.set(race.enabled)
             self.race_laps_var.set(str(race.laps))
             self.race_mode_var.set(race.mode)
+            self.starter_enabled_var.set(race.starter_enabled)
         finally:
             self._loading_controls = False
         self._update_race_info()
@@ -1223,6 +1252,8 @@ class CameraLapApp:
         self._draw_overlays_if_possible()
 
     def _handle_camera_error(self, message: str) -> None:
+        if self._countdown_active:
+            self._cancel_countdown(silent=True)
         keep_frozen = self._frozen and self._frozen_frame is not None
         self._stop_camera_worker()
         self._last_frame_seq = -1
@@ -1597,7 +1628,45 @@ class CameraLapApp:
                 tags=("overlay", "banner"),
             )
 
-        # 5. Prostokąt aktualnie przeciągany myszką
+        # 5. Nakładka startera: odliczanie 5-4-3-2-1 oraz chwilowy napis START
+        countdown_text = ""
+        countdown_color = "#fbbf24"
+        if self._countdown_active:
+            if self._countdown_step > 0:
+                countdown_text = str(self._countdown_step)
+            else:
+                countdown_text = "START"
+                countdown_color = "#4ade80"
+        elif self._start_flash_until and time.monotonic() < self._start_flash_until:
+            countdown_text = "START"
+            countdown_color = "#4ade80"
+
+        if countdown_text:
+            center_x = x0 + draw_w / 2.0
+            center_y = y0 + draw_h / 2.0
+            box_width = max(170, self._countdown_font.measure(countdown_text) + 80)
+            box_height = self._countdown_font.metrics("linespace") + 36
+            self.canvas.create_rectangle(
+                center_x - box_width / 2.0,
+                center_y - box_height / 2.0,
+                center_x + box_width / 2.0,
+                center_y + box_height / 2.0,
+                fill="#0b1220",
+                outline=countdown_color,
+                width=4,
+                tags=("overlay", "countdown"),
+            )
+            self.canvas.create_text(
+                center_x,
+                center_y,
+                text=countdown_text,
+                fill=countdown_color,
+                font=self._countdown_font,
+                anchor="center",
+                tags=("overlay", "countdown"),
+            )
+
+        # 6. Prostokąt aktualnie przeciągany myszką
         if (
             self._selection_mode is not None
             and self._drag_start_px is not None
@@ -1763,6 +1832,9 @@ class CameraLapApp:
             self.set_status("Anulowano zaznaczanie strefy.", "info")
 
     def _on_escape(self, _event=None) -> None:
+        if self._countdown_active:
+            self._cancel_countdown()
+            return
         self._cancel_selection()
 
     def _on_canvas_right_click(self, _event=None) -> None:
@@ -2232,7 +2304,7 @@ class CameraLapApp:
     # ------------------------------------------------------------------
 
     def _start_session(self) -> None:
-        if self.timer.is_active:
+        if self.timer.is_active or self._countdown_active:
             return
         if self._selection_mode is not None:
             self._clear_selection_mode()
@@ -2274,6 +2346,107 @@ class CameraLapApp:
 
         race_settings = self.profile.race.normalized()
         self.profile.race = race_settings
+        if race_settings.starter_enabled:
+            self._begin_countdown()
+        else:
+            self._begin_timed_session(used_starter=False)
+
+    def _begin_countdown(self) -> None:
+        """Rozpoczyna odliczanie 5, 4, 3, 2, 1, START (dźwięk + nakładka)."""
+        self._cancel_after_callback("_countdown_after_id")
+        self._countdown_active = True
+        self._countdown_step = 5
+        self._start_flash_until = 0.0
+        self._play_starter_tone(COUNTDOWN_TONE_HZ, COUNTDOWN_TONE_MS)
+        self.set_status(
+            "Start za 5... (przycisk „Anuluj start” przerywa odliczanie).",
+            "info",
+        )
+        self._update_session_labels()
+        self._update_action_states()
+        self._refresh_results_table(force=True)
+        self._draw_overlays_if_possible()
+        self._countdown_after_id = self.root.after(
+            COUNTDOWN_STEP_MS, self._countdown_tick
+        )
+
+    def _countdown_tick(self) -> None:
+        self._countdown_after_id = None
+        if not self._countdown_active or self._closing:
+            return
+        self._countdown_step -= 1
+        if self._countdown_step >= 1:
+            self._play_starter_tone(COUNTDOWN_TONE_HZ, COUNTDOWN_TONE_MS)
+            self.set_status(
+                f"Start za {self._countdown_step}... "
+                "(przycisk „Anuluj start” przerywa odliczanie).",
+                "info",
+            )
+            self._update_session_labels()
+            self._draw_overlays_if_possible()
+            self._countdown_after_id = self.root.after(
+                COUNTDOWN_STEP_MS, self._countdown_tick
+            )
+            return
+
+        # START - od tego momentu działa zegar pomiaru.
+        self._countdown_active = False
+        self._countdown_step = 0
+        self._start_flash_until = time.monotonic() + START_FLASH_SECONDS
+        self._play_starter_tone(START_TONE_HZ, START_TONE_MS)
+        self._draw_overlays_if_possible()
+        self._begin_timed_session(used_starter=True)
+        if not self.timer.is_active:
+            self._start_flash_until = 0.0
+            self._draw_overlays_if_possible()
+            self.set_status(
+                "Nie udało się rozpocząć sesji - sprawdź kamerę i katalog zapisu.",
+                "error",
+            )
+        self._update_session_labels()
+        self._update_action_states()
+
+    def _cancel_countdown(self, silent: bool = False) -> None:
+        if not self._countdown_active and self._countdown_after_id is None:
+            return
+        self._countdown_active = False
+        self._countdown_step = 0
+        self._cancel_after_callback("_countdown_after_id")
+        self._start_flash_until = 0.0
+        self._draw_overlays_if_possible()
+        self._update_session_labels()
+        self._update_action_states()
+        self._refresh_results_table(force=True)
+        if not silent:
+            self.set_status(
+                "Odliczanie anulowane. Możesz poprawić ustawienia i rozpocząć ponownie.",
+                "info",
+            )
+
+    def _play_starter_tone(self, frequency: int, duration_ms: int) -> None:
+        try:
+            played = self.sound.play(frequency, duration_ms)
+        except Exception:
+            played = False
+        if not played:
+            try:
+                self.root.bell()
+            except tk.TclError:
+                pass
+
+    def _begin_timed_session(self, used_starter: bool = False) -> None:
+        """Tworzy raport i rozpoczyna właściwy pomiar czasu."""
+        snap = self._camera_snapshot
+        if self.camera is None or snap.state != "live" or snap.frame is None:
+            messagebox.showwarning(
+                "Brak obrazu z kamery",
+                "Nie można rozpocząć sesji bez obrazu z kamery. Podłącz kamerę.",
+                parent=self.root,
+            )
+            return
+
+        race_settings = self.profile.race.normalized()
+        self.profile.race = race_settings
         self.timer.set_objects(self.profile.objects)
         self.timer.min_lap_time = self.profile.timing.min_lap_time
         self.zone_tracker.reset()
@@ -2300,6 +2473,8 @@ class CameraLapApp:
         )
         self.timer.start(started_wall)
         logger.log_note(started_wall, 0.0, "START SESJI")
+        if used_starter:
+            logger.log_note(started_wall, 0.0, "STARTER | 5-4-3-2-1 | START")
         if self.race_controller is not None:
             mode_label = RACE_MODE_LABELS.get(race_settings.mode, race_settings.mode)
             logger.log_note(
@@ -2315,17 +2490,23 @@ class CameraLapApp:
         self._update_session_labels()
         self._update_action_states()
         self._save_profile_now()
+        prefix = "START! " if used_starter else ""
         if self.race_controller is not None:
             mode_label = RACE_MODE_LABELS.get(race_settings.mode, race_settings.mode)
             self.set_status(
-                f"Wyścig rozpoczęty ({race_settings.laps} okr., {mode_label}). "
+                f"{prefix}Wyścig rozpoczęty ({race_settings.laps} okr., {mode_label}). "
                 f"Raport: {log_path.name}",
                 "ok",
             )
         else:
-            self.set_status(f"Sesja rozpoczęta. Raport: {log_path.name}", "ok")
+            self.set_status(
+                f"{prefix}Sesja rozpoczęta. Raport: {log_path.name}",
+                "ok",
+            )
 
     def _toggle_pause(self) -> None:
+        if self._countdown_active:
+            return
         if self.timer.state == SessionState.RUNNING:
             self.timer.pause()
             if self.logger is not None:
@@ -2352,6 +2533,9 @@ class CameraLapApp:
         self._refresh_results_table(force=True)
 
     def _stop_session(self) -> None:
+        if self._countdown_active:
+            self._cancel_countdown()
+            return
         if not self.timer.is_active:
             return
         race_active = self.race_controller is not None and self.race_controller.enabled
@@ -2426,6 +2610,16 @@ class CameraLapApp:
             self.set_status("Sesja zakończona.", "ok")
 
     def _update_session_labels(self) -> None:
+        if self._countdown_active:
+            self.session_clock_var.set("Czas sesji: 00:00.000")
+            if self._countdown_step > 0:
+                self.session_state_var.set(f"Stan: start za {self._countdown_step}...")
+            else:
+                self.session_state_var.set("Stan: start!")
+            self.state_label.configure(foreground="#b45309")
+            self.pause_btn.configure(text="Pauza")
+            return
+
         state = self.timer.state
         elapsed = 0.0 if state == SessionState.IDLE else self.timer.elapsed()
         self.session_clock_var.set(f"Czas sesji: {format_time(elapsed)}")
@@ -2464,6 +2658,20 @@ class CameraLapApp:
         state = self.timer.state
         controller = self.race_controller
         race = self.profile.race.normalized()
+
+        if self._countdown_active:
+            if controller is not None and controller.enabled:
+                target_laps, mode = controller.target_laps, controller.mode
+            elif race.enabled:
+                target_laps, mode = race.laps, race.mode
+            else:
+                self.race_banner.grid_remove()
+                return
+            mode_label = RACE_MODE_LABELS.get(mode, mode)
+            self.race_banner_var.set(f"Wyścig: {target_laps} okr. | {mode_label}")
+            self.race_banner.configure(bg="#e2e8f0", fg="#334155")
+            self.race_banner.grid()
+            return
 
         if controller is not None and controller.enabled:
             if controller.outcome is not None:
@@ -2577,12 +2785,14 @@ class CameraLapApp:
         state = self.timer.state
         running = state == SessionState.RUNNING
         active = self.timer.is_active
+        countdown = self._countdown_active
+        busy = active or countdown
         selecting = self._selection_mode is not None
         scanning = self._scan_in_progress
         has_frame = self._display_frame is not None
         connected = self.camera is not None
 
-        can_camera = (not running) and (not selecting)
+        can_camera = (not running) and (not selecting) and (not countdown)
         camera_enabled = can_camera and (not scanning)
         self.camera_combo.configure(state="readonly" if camera_enabled else "disabled")
         self.refresh_cameras_btn.configure(state="normal" if camera_enabled else "disabled")
@@ -2590,15 +2800,16 @@ class CameraLapApp:
         self.connect_btn.configure(state="normal" if can_camera else "disabled")
 
         self.freeze_btn.configure(text="Wznów obraz" if self._frozen else "Zamroź obraz")
-        can_freeze = (not active) and (not selecting) and (self._frozen or has_frame)
+        can_freeze = (not busy) and (not selecting) and (self._frozen or has_frame)
         self.freeze_btn.configure(state="normal" if can_freeze else "disabled")
 
-        self.start_btn.configure(state="disabled" if active else "normal")
+        self.start_btn.configure(state="disabled" if busy else "normal")
         self.pause_btn.configure(state="normal" if active else "disabled")
         self.pause_btn.configure(text="Wznów" if state == SessionState.PAUSED else "Pauza")
-        self.stop_btn.configure(state="normal" if active else "disabled")
+        self.stop_btn.configure(state="normal" if busy else "disabled")
+        self.stop_btn.configure(text="Anuluj start" if countdown else "Zakończ sesję")
 
-        edit_ok = (not active) and (not selecting)
+        edit_ok = (not busy) and (not selecting)
         object_id, _ = self._selected_object_id()
         has_selection = object_id is not None and self.profile.get_object(object_id) is not None
 
@@ -2634,6 +2845,9 @@ class CameraLapApp:
             self.race_laps_spin.configure(state=race_detail_state)
             self.race_mode_first_radio.configure(state=race_detail_state)
             self.race_mode_best_radio.configure(state=race_detail_state)
+            self.starter_enabled_check.configure(
+                state="normal" if edit_ok else "disabled"
+            )
 
         if selecting:
             self.mode_cancel_btn.grid()
@@ -2693,6 +2907,9 @@ class CameraLapApp:
             return
         try:
             self._process_camera()
+            if self._start_flash_until and time.monotonic() >= self._start_flash_until:
+                self._start_flash_until = 0.0
+                self._draw_overlays_if_possible()
             self._update_session_labels()
             self._refresh_results_table()
             self._update_camera_info()
@@ -2719,6 +2936,8 @@ class CameraLapApp:
     def _on_close(self) -> None:
         if self._closing:
             return
+        if self._countdown_active:
+            self._cancel_countdown(silent=True)
         if self.timer.is_active:
             if not messagebox.askyesno(
                 "Zamknięcie programu",
@@ -2738,6 +2957,7 @@ class CameraLapApp:
             "_scan_poll_after_id",
             "_startup_scan_after_id",
             "_startup_warning_after_id",
+            "_countdown_after_id",
         ):
             self._cancel_after_callback(attribute)
 
@@ -2746,6 +2966,10 @@ class CameraLapApp:
             self.logger.close()
             self.logger = None
         self._stop_camera_worker()
+        try:
+            self.sound.close()
+        except Exception:
+            pass
         try:
             self.root.destroy()
         except tk.TclError:

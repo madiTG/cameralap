@@ -234,18 +234,30 @@ class RaceSettingsTests(unittest.TestCase):
             RaceSettings(mode="nieznany").normalized().mode,
             RACE_MODE_FIRST_TO_FINISH,
         )
+        self.assertTrue(RaceSettings().normalized().starter_enabled)
+        self.assertFalse(RaceSettings(starter_enabled=False).normalized().starter_enabled)
 
         restored = RaceSettings.from_dict(
-            {"enabled": "tak", "laps": 35, "mode": RACE_MODE_BEST_LAP}
+            {
+                "enabled": "tak",
+                "laps": 35,
+                "mode": RACE_MODE_BEST_LAP,
+                "starter_enabled": False,
+            }
         )
         self.assertTrue(restored.enabled)
         self.assertEqual(restored.laps, 35)
         self.assertEqual(restored.mode, RACE_MODE_BEST_LAP)
+        self.assertFalse(restored.starter_enabled)
+
+        legacy = RaceSettings.from_dict({"enabled": True, "laps": 10})
+        self.assertTrue(legacy.starter_enabled, "Stary profil bez pola startera ma go domyślnie włączyć")
 
         fallback = RaceSettings.from_dict({"enabled": False, "laps": "złe", "mode": 123})
         self.assertFalse(fallback.enabled)
         self.assertEqual(fallback.laps, 20)
         self.assertEqual(fallback.mode, RACE_MODE_FIRST_TO_FINISH)
+        self.assertTrue(fallback.starter_enabled)
 
 
 class RaceLogTests(RaceTestBase):
@@ -287,6 +299,7 @@ class RaceLogTests(RaceTestBase):
 
             text = log_path.read_text(encoding="utf-8")
             self.assertIn("Wyścig          : 2 okr., tryb: Kto pierwszy", text)
+            self.assertIn("Starter          : 5-4-3-2-1-START", text)
             self.assertIn("KONIEC WYŚCIGU (automatyczny)", text)
             self.assertIn("--- WYŚCIG ---", text)
             self.assertIn("Dystans          : 2 okr.", text)

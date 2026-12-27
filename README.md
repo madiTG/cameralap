@@ -20,6 +20,8 @@ zaznaczonych raz na podglądzie. Program działa na Windows i Ubuntu.
 - tryb wyścigu z ustawianym dystansem (np. 20 okrążeń) i dwoma trybami:
   **Kto pierwszy** oraz **Najlepszy czas** (najkrótsze pojedyncze okrążenie),
 - baner z ustawieniami wyścigu, aktualnym liderem i wynikiem końcowym,
+- dźwiękowy starter **5, 4, 3, 2, 1, START** z dużym odliczaniem na podglądzie
+  (tony generowane lokalnie, bez dołączanych plików audio),
 - przyciski Start / Pauza / Wznów / Zakończ sesję, automatyczna pauza przy
   utracie obrazu z kamery,
 - zapis raportu sesji do pliku tekstowego,
@@ -121,7 +123,16 @@ Jeśli kamera nie jest widoczna, sprawdź `ls -la /dev/video*`.
    Wyścig można też zakończyć ręcznie przyciskiem **Zakończ sesję** - zwycięzcą
    zostaje wtedy autko z pełnym dystansem (jeśli żadne go nie ukończyło, wynik
    to „Brak zwycięzcy”).
-6. **Sesja.** Kliknij **Start sesji**. Od tego momentu:
+   W zakładce jest też opcja **Dźwiękowy starter: 5, 4, 3, 2, 1, START**
+   (domyślnie włączona, działa również bez trybu wyścigu). Po kliknięciu
+   **Start sesji** na podglądzie pojawiają się duże cyfry 5, 4, 3, 2, 1, a przy
+   każdej z nich odtwarzany jest krótki sygnał. Na ekranie pojawia się wtedy
+   zielony napis **START** i odtwarzany jest wyższy, dłuższy ton - dopiero w tej
+   chwili rusza zegar pomiaru. Odliczanie można przerwać przyciskiem
+   **Anuluj start** (w miejsce „Zakończ sesję”) lub klawiszem **Esc**.
+6. **Sesja.** Kliknij **Start sesji**. Jeśli starter jest włączony, najpierw
+   odbędzie się odliczanie 5-4-3-2-1-START; bez startera pomiar startuje od
+   razu. Od tego momentu:
    - pierwsze przejście autka przez strefę kończy okrążenie nr 1 (czas liczony
      od startu sesji),
    - kolejne przejścia kończą kolejne okrążenia (czas od poprzedniego przejścia),
@@ -153,15 +164,17 @@ Pliki powstają w **katalogu, z którego uruchomiono program** (bieżący katalo
 roboczy procesu; skrypty `run_windows.bat` i `run_ubuntu.sh` nie zmieniają go):
 
 - `sesja_RRRRMMDD_HHMMSS.txt` - raport tekstowy UTF-8 z danej sesji: nagłówek
-  (data, kamera, strefa, ustawienia wyścigu, autka i kolory), wszystkie zdarzenia
-  (start, okrążenia, pauzy, wznowienia, koniec wyścigu, zakończenie) oraz
+  (data, kamera, strefa, ustawienia wyścigu i startera, autka i kolory), wszystkie
+  zdarzenia (start, starter, okrążenia, pauzy, wznowienia, koniec wyścigu,
+  zakończenie) oraz
   podsumowanie z listą czasów okrążeń. Dla wyścigu raport zawiera dodatkową
   sekcję `--- WYŚCIG ---` z wynikiem i klasyfikacją (okrążenia, czas łączny,
   najlepsze okrążenie, status). Każda linia jest od razu zapisywana na dysk.
 - `profil_sesji.json` - profil sesji zapisywany automatycznie obok raportów:
   autka, próbki kolorów, obszar aktywacji, parametry wykrywania, minimalny czas
-  okrążenia, ustawienia wyścigu (włączenie, liczba okrążeń, tryb) oraz wybrana
-  kamera. Przy następnym uruchomieniu jest wczytywany automatycznie, więc autek
+  okrążenia, ustawienia wyścigu (włączenie, liczba okrążeń, tryb, dźwiękowy
+  starter) oraz wybrana kamera. Przy następnym uruchomieniu jest wczytywany
+  automatycznie, więc autek
   nie trzeba rejestrować od nowa. Aby zacząć od pustej konfiguracji, wystarczy
   usunąć lub zmienić nazwę tego pliku.
 
@@ -170,6 +183,7 @@ Przykładowy fragment raportu:
 ```text
 --- ZDARZENIA ---
 [14:05:02.120] +00:02.120 | START SESJI
+[14:05:02.120] +00:02.120 | STARTER | 5-4-3-2-1 | START
 [14:05:02.120] +00:02.120 | WYŚCIG | 20 okr. | tryb: Kto pierwszy
 [14:05:09.845] +00:09.845 | AUTO: Czerwony Bolid | OKRĄŻENIE: 1 | CZAS OKR.: 00:09.845 | ŁĄCZNIE: 00:09.845
 ...
@@ -241,6 +255,13 @@ Przykładowy fragment raportu:
 - **Wykrywane jest tło.** Zmniejsz maksymalną powierzchnię plamki, zmniejsz
   tolerancję odcienia / margines S/V lub dodaj autku bardziej charakterystyczny
   kolor.
+- **Brak dźwięku startera.** Tony są generowane przez aplikację i odtwarzane
+  przez system: na Windows przez `winsound`, na Ubuntu przez pierwszy dostępny
+  program `paplay`, `pw-play`, `aplay`, `ffplay` lub `play` (PulseAudio/PipeWire
+  lub ALSA). Jeśli żaden nie jest dostępny, używany jest awaryjnie systemowy
+  dźwięk Tk. Sprawdź głośność systemową i urządzenie wyjściowe; w razie potrzeby
+  zainstaluj `pulseaudio-utils` lub `alsa-utils`. Starter można też wyłączyć
+  w zakładce **Wyścig**.
 - **Uszkodzony profil `profil_sesji.json`.** Program pokaże ostrzeżenie i
   wystartuje z pustym profilem; usuń lub popraw uszkodzony plik. Raporty sesji
   `sesja_*.txt` są niezależne od profilu.
@@ -268,11 +289,13 @@ cameralap/
   camera.py             # wykrywanie kamer i wątek strumienia wideo
   colors.py             # próbki HSV, maski, tracker autek
   models.py             # model profilu, autek, kolorów, strefy i wyścigu
+  sound.py              # generowanie tonów WAV i odtwarzanie startera
   storage.py            # profil JSON i raport tekstowy sesji
   timing.py             # pomiar czasu, okrążenia, strefa, tryby wyścigu
 tests/
   test_colors.py
   test_models_storage.py
   test_race.py
+  test_sound.py
   test_timing.py
 ```

@@ -9,10 +9,12 @@ from datetime import datetime
 from pathlib import Path
 
 from cameralap.models import (
+    RACE_MODE_BEST_LAP,
     ActivationZone,
     ColorSample,
     DetectionSettings,
     Profile,
+    RaceSettings,
     TimingSettings,
     TrackedObject,
 )
@@ -76,6 +78,12 @@ class ModelsTests(unittest.TestCase):
             objects=[obj],
             detection=DetectionSettings(hue_tolerance=14, sv_margin=50),
             timing=TimingSettings(min_lap_time=2.0),
+            race=RaceSettings(
+                enabled=True,
+                laps=30,
+                mode=RACE_MODE_BEST_LAP,
+                starter_enabled=False,
+            ),
         )
 
         restored = Profile.from_dict(json.loads(json.dumps(profile.to_dict())))
@@ -89,6 +97,10 @@ class ModelsTests(unittest.TestCase):
         self.assertAlmostEqual(restored.zone.x2, 0.3)
         self.assertEqual(restored.detection.hue_tolerance, 14)
         self.assertEqual(restored.timing.min_lap_time, 2.0)
+        self.assertTrue(restored.race.enabled)
+        self.assertEqual(restored.race.laps, 30)
+        self.assertEqual(restored.race.mode, RACE_MODE_BEST_LAP)
+        self.assertFalse(restored.race.starter_enabled)
 
     def test_profile_skips_damaged_entries(self) -> None:
         data = {
