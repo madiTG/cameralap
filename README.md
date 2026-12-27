@@ -23,6 +23,9 @@ zaznaczonych raz na podglądzie. Program działa na Windows i Ubuntu.
   aktualnie mierzone okrążenie i czas łączny (duża, czytelna czcionka),
 - ciemny motyw wyścigowy z pomarańczowo-czerwonymi akcentami, szachownicą,
   ikonami przycisków i zakładek (rysowanymi programowo, bez plików graficznych),
+- sterowanie parametrami kamery w zakładce **Kamera**: zoom, ostrość/autofokus,
+  ekspozycja/auto ekspozycja, czułość/ISO (Gain), balans bieli/auto WB,
+  jasność, kontrast, nasycenie, ostrość obrazu i gamma (zależnie od sprzętu),
 - tryb wyścigu z ustawianym dystansem (np. 20 okrążeń) i dwoma trybami:
   **Kto pierwszy** oraz **Najlepszy czas** (najkrótsze pojedyncze okrążenie),
 - baner z ustawieniami wyścigu, aktualnym liderem i wynikiem końcowym,
@@ -145,7 +148,22 @@ Jeśli kamera nie jest widoczna, sprawdź `ls -la /dev/video*`.
    kierunku są ignorowane i trafiają do raportu jako `POMINIĘTO`. Kierunek jest
    ustalany od nowa przy każdej sesji, po zmianie strefy lub ustawienia.
    Blokadę można wyłączyć - wtedy liczone są przejazdy w obu kierunkach.
-6. **Sesja.** Kliknij **Start sesji**. Jeśli starter jest włączony, najpierw
+6. **Kamera (parametry).** W zakładce **Kamera** możesz na żywo zmieniać
+   parametry kamery udostępniane przez OpenCV:
+   - **Auto ekspozycja**, **Auto balans bieli**, **Autofokus** - przełączniki
+     trybów automatycznych; przy włączonym trybie automatycznym powiązany suwak
+     jest blokowany,
+   - suwaki: **Zoom**, **Ostrość (ręczna)**, **Ekspozycja**, **Czułość / ISO
+     (Gain)**, **Balans bieli (temperatura)**, **Jasność**, **Kontrast**,
+     **Nasycenie**, **Ostrość obrazu** oraz **Gamma**.
+   Wartość suwaka jest wysyłana do kamery po zwolnieniu przycisku myszy.
+   Przycisk **Odczytaj z kamery** ponownie odczytuje aktualne wartości.
+   Dostępność i zakresy zależą od kamery, sterownika i backendu (Windows:
+   DirectShow, Linux: V4L2). Parametry nieobsługiwane przez kamerę zostaną
+   wyszarzone z etykietą `niedostępne`. Dla ekspozycji DirectShow używa
+   wykładnika log2 (np. `-5 EV` = ok. 31 ms), a V4L2/MSMF jednostek 100 us.
+   W kamerach USB ISO jest zwykle realizowane przez wzmocnienie (**Gain**).
+7. **Sesja.** Kliknij **Start sesji**. Jeśli starter jest włączony, najpierw
    odbędzie się odliczanie 5-4-3-2-1-START; bez startera pomiar startuje od
    razu. Od tego momentu:
    - pierwsze przejście autka przez strefę kończy okrążenie nr 1 (czas liczony
@@ -182,16 +200,20 @@ roboczy procesu; skrypty `run_windows.bat` i `run_ubuntu.sh` nie zmieniają go):
   (data, kamera, strefa, grace period, kierunek mety, ustawienia wyścigu i
   startera, autka i kolory), wszystkie zdarzenia (start, starter, okrążenia,
   ustawienie kierunku `KIERUNEK WYŚCIGU`, pominięte przejazdy `POMINIĘTO`,
-  pauzy, wznowienia, koniec wyścigu, zakończenie) oraz podsumowanie z listą
-  czasów okrążeń. Dla wyścigu raport zawiera dodatkową sekcję `--- WYŚCIG ---`
-  z wynikiem i klasyfikacją (okrążenia, czas łączny, najlepsze okrążenie,
-  status). Każda linia jest od razu zapisywana na dysk.
+  zmiany parametrów kamery `KAMERA | ...`, pauzy, wznowienia, koniec wyścigu,
+  zakończenie) oraz podsumowanie z listą czasów okrążeń. Dla wyścigu raport
+  zawiera dodatkową sekcję `--- WYŚCIG ---` z wynikiem i klasyfikacją
+  (okrążenia, czas łączny, najlepsze okrążenie, status). Każda linia jest od
+  razu zapisywana na dysk.
 - `profil_sesji.json` - profil sesji zapisywany automatycznie obok raportów:
   autka, próbki kolorów, obszar aktywacji, parametry wykrywania, grace period,
   ustawienia wyścigu (włączenie, liczba okrążeń, tryb, dźwiękowy starter,
-  blokada kierunku) oraz wybrana kamera. Przy następnym uruchomieniu jest
-  wczytywany automatycznie, więc autek nie trzeba rejestrować od nowa. Aby
-  zacząć od pustej konfiguracji, wystarczy usunąć lub zmienić nazwę tego pliku.
+  blokada kierunku) oraz wybrana kamera. Parametry kamery (zoom, ekspozycja,
+  balans bieli itd.) nie są zapisywane w profilu - po podłączeniu aplikacja
+  odczytuje ich aktualny stan z kamery (sprzęt zwykle pamięta ustawienia).
+  Przy następnym uruchomieniu profil jest wczytywany automatycznie, więc autek
+  nie trzeba rejestrować od nowa. Aby zacząć od pustej konfiguracji, wystarczy
+  usunąć lub zmienić nazwę tego pliku.
 
 Przykładowy fragment raportu:
 
@@ -200,6 +222,7 @@ Przykładowy fragment raportu:
 [14:05:02.120] +00:02.120 | START SESJI
 [14:05:02.120] +00:02.120 | STARTER | 5-4-3-2-1 | START
 [14:05:02.120] +00:02.120 | WYŚCIG | 20 okr. | tryb: Kto pierwszy
+[14:05:09.845] +00:09.845 | KAMERA | Zoom: 180
 [14:05:09.845] +00:09.845 | KIERUNEK WYŚCIGU | lewo → prawo
 [14:05:09.845] +00:09.845 | AUTO: Czerwony Bolid | OKRĄŻENIE: 1 | CZAS OKR.: 00:09.845 | ŁĄCZNIE: 00:09.845
 [14:05:14.200] +00:14.200 | POMINIĘTO - zły kierunek | AUTO: Niebieski | wymagany: lewo → prawo | wykryty: prawo → lewo
@@ -242,6 +265,15 @@ Przykładowy fragment raportu:
   aplikacja liczy przejazdy w obu kierunkach. Jeśli autko pojawi się w strefie
   bez wcześniejszej historii pozycji, kierunek jest szacowany od najbliższej
   krawędzi strefy do jej wnętrza.
+- **Parametry kamery.** Aplikacja korzysta z właściwości OpenCV `CAP_PROP_*`
+  (`ZOOM`, `FOCUS`, `AUTOFOCUS`, `EXPOSURE`, `AUTO_EXPOSURE`, `GAIN`,
+  `WB_TEMPERATURE`, `AUTO_WB`, `BRIGHTNESS`, `CONTRAST`, `SATURATION`,
+  `SHARPNESS`, `GAMMA`). Polecenia trafiają do kolejki wykonywanej w wątku
+  kamery, więc zmiana parametru nie blokuje podglądu. OpenCV nie udostępnia
+  prostego zapytania o listę obsługiwanych opcji - jeśli kamera odrzuci
+  ustawienie (albo tryb automatyczny nie zmieni stanu po odczycie), kontrolka
+  zostaje wyszarzona i oznaczona jako `niedostępne`. Przycisk **Odczytaj z
+  kamery** ponownie odczytuje wartości i pozwala spróbować ponownie.
 
 ## Ważne wskazówki i ograniczenia
 
@@ -265,6 +297,19 @@ Przykładowy fragment raportu:
   kierunki przejazdów bardzo się różnią (np. raz poziomo, raz ukośnie pod dużym
   kątem), blokada może pominąć część przejazdów - wtedy zwiększ strefę lub
   wyłącz blokadę kierunku w zakładce **Wyścig**.
+- Nie każda kamera udostępnia wszystkie parametry z zakładki **Kamera**.
+  Typowe webcamy mają jasność, kontrast, nasycenie, gain i ekspozycję, ale
+  zoom, ręczna ostrość czy temperatura balansu bieli występują tylko w
+  niektórych modelach (kamery z autofokusem mogą nie mieć ręcznej ostrości,
+  a kamery z zoomem cyfrowym często nie mają sprzętowego zoomu). Zapis ISO w
+  kamerach USB to zwykle wzmocnienie sygnału - stąd suwak **Czułość / ISO
+  (Gain)**. Zakresy wartości zależą od sterownika (np. jasność może być
+  `-64..64` lub `0..255`), dlatego aplikacja pokazuje wartości surowe i sama
+  dopasowuje zakres, gdy odczyt z kamery wykracza poza domyślny.
+- Zmiana zoomu, ostrości lub ekspozycji w trakcie pomiaru może przesunąć obraz
+  względem zaznaczonej strefy start/meta. Najlepiej ustawić parametry przed
+  rozpoczęciem wyścigu; zmiany wykonane w trakcie sesji są zapisywane w
+  raporcie jako `KAMERA | ...`.
 - Program nie jest systemem antycheatowym - mierzy przejścia przez zaznaczony
   obszar i (opcjonalnie) ich kierunek, a nie pełną geometrię toru.
 
@@ -295,6 +340,13 @@ Przykładowy fragment raportu:
   dźwięk Tk. Sprawdź głośność systemową i urządzenie wyjściowe; w razie potrzeby
   zainstaluj `pulseaudio-utils` lub `alsa-utils`. Starter można też wyłączyć
   w zakładce **Wyścig**.
+- **Parametry w zakładce Kamera są wyszarzone / `niedostępne`.** Kamera,
+  sterownik lub backend OpenCV nie obsługuje danej właściwości (np. stała
+  ogniskowa nie ma ręcznej ostrości, a tani webcam nie ma sprzętowego zoomu).
+  Na Windows używany jest backend DirectShow, na Ubuntu V4L2 - jeśli producent
+  dostarcza własne narzędzie do ustawiania zoomu/ekspozycji, ustaw tam
+  parametry przed uruchomieniem pomiaru. Przycisk **Odczytaj z kamery**
+  odświeża wartości i ponownie włącza kontrolki po wcześniejszym odrzuceniu.
 - **Uszkodzony profil `profil_sesji.json`.** Program pokaże ostrzeżenie i
   wystartuje z pustym profilem; usuń lub popraw uszkodzony plik. Raporty sesji
   `sesja_*.txt` są niezależne od profilu.
@@ -319,7 +371,8 @@ run_windows.bat         # uruchomienie na Windows (tworzy .venv)
 run_ubuntu.sh           # uruchomienie na Ubuntu (tworzy .venv)
 cameralap/
   app.py                # interfejs Tkinter, podgląd, rysowanie, sesja, wyścig
-  camera.py             # wykrywanie kamer i wątek strumienia wideo
+  camera.py             # wykrywanie kamer, wątek strumienia i kolejka poleceń
+  camera_controls.py    # definicje parametrów kamery (CAP_PROP_*, zakresy, auto)
   colors.py             # próbki HSV, maski, tracker autek
   models.py             # model profilu, autek, kolorów, strefy i wyścigu
   sound.py              # generowanie tonów WAV i odtwarzanie startera
@@ -327,6 +380,7 @@ cameralap/
   timing.py             # pomiar czasu, okrążenia, strefa, tryby wyścigu
   ui_icons.py           # programowo rysowane ikony interfejsu (Pillow)
 tests/
+  test_camera_controls.py
   test_colors.py
   test_models_storage.py
   test_race.py

@@ -3,14 +3,27 @@
 from __future__ import annotations
 
 import glob
+import math
+import queue
 import re
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
+
+from .camera_controls import (
+    ALL_SPECS,
+    BY_KEY,
+    KIND_SCALE,
+    KIND_TOGGLE,
+    CameraControlState,
+    camera_prop_id,
+    decode_toggle,
+    toggle_candidates,
+)
 
 DEFAULT_WIDTH = 1280
 DEFAULT_HEIGHT = 720
@@ -29,6 +42,20 @@ class CameraSnapshot:
     fps: float
     width: int
     height: int
+    controls: dict[str, CameraControlState] = field(default_factory=dict)
+    backend_name: str = ""
+
+
+@dataclass
+class _CameraCommand:
+    """Polecenie wykonywane w wątku kamery (bezpieczny dostęp do VideoCapture)."""
+
+    kind: str  # "set" | "toggle" | "refresh"
+    key: str = ""
+    value: float = 0.0
+    enabled: bool = False
+    event: threading.Event = field(default_factory=threading.Event)
+    result: list = field(default_factory=list)
 
 
 def camera_backends() -> list[int]:
@@ -144,6 +171,9 @@ class CameraStream:
         self._fps = 0.0
         self._width = 0
         self._height = 0
+        self._controls: dict[str, CameraControlState] = {}
+        self._backend_name = ""
+        self._commands: queue.Queue[_CameraCommand] = queue.Queue()
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -165,6 +195,7 @@ class CameraStream:
             and thread is not threading.current_thread()
         ):
             thread.join(timeout=timeout)
+        self._fail_pending_commands()
 
     def snapshot(self) -> CameraSnapshot:
         with self._lock:
@@ -176,7 +207,48 @@ class CameraStream:
                 fps=self._fps,
                 width=self._width,
                 height=self._height,
+                controls=dict(self._controls),
+                backend_name=self._backend_name,
             )
+
+    def set_control(self, key: str, value: float, timeout: float = 1.0) -> bool:
+        """Ustawia parametr suwakowy (np. zoom, ekspozycja) w wątku kamery."""
+        spec = BY_KEY.get(key)
+        if spec is None or spec.kind != KIND_SCALE:
+            return False
+        return self._submit_command(
+            _CameraCommand(kind="set", key=key, value=float(value)), timeout
+        )
+
+    def set_toggle(self, key: str, enabled: bool, timeout: float = 1.5) -> bool:
+        """Włącza/wyłącza tryb automatyczny (auto ekspozycja, WB, autofokus)."""
+        spec = BY_KEY.get(key)
+        if spec is None or spec.kind != KIND_TOGGLE:
+            return False
+        return self._submit_command(
+            _CameraCommand(kind="toggle", key=key, enabled=bool(enabled)), timeout
+        )
+
+    def refresh_controls(self, timeout: float = 1.2) -> bool:
+        """Ponownie odczytuje wszystkie parametry z kamery."""
+        return self._submit_command(_CameraCommand(kind="refresh"), timeout)
+
+    def _submit_command(self, command: _CameraCommand, timeout: float) -> bool:
+        if self.snapshot().state != "live":
+            return False
+        self._commands.put(command)
+        if not command.event.wait(max(0.05, float(timeout))):
+            return False
+        return bool(command.result and command.result[0])
+
+    def _fail_pending_commands(self) -> None:
+        while True:
+            try:
+                command = self._commands.get_nowait()
+            except queue.Empty:
+                return
+            command.result.append(False)
+            command.event.set()
 
     def _set_state(self, state: str, error: str = "") -> None:
         with self._lock:
@@ -184,6 +256,11 @@ class CameraStream:
             self._error = error
             if state == "stopped":
                 self._frame = None
+            if state in ("stopped", "error"):
+                self._controls = {}
+                self._backend_name = ""
+        if state in ("stopped", "error"):
+            self._fail_pending_commands()
 
     def _run(self) -> None:
         errors: list[str] = []
@@ -206,6 +283,11 @@ class CameraStream:
                     errors.append(f"backend {backend}: brak pierwszej klatki")
                     continue
 
+                backend_name = self._capture_backend_name(capture)
+                controls = self._read_controls(
+                    capture, backend_name, previous=None, reset_support=True
+                )
+
                 first_time = time.monotonic()
                 with self._lock:
                     self._frame = frame
@@ -215,11 +297,14 @@ class CameraStream:
                     self._fps = 0.0
                     self._width = int(frame.shape[1])
                     self._height = int(frame.shape[0])
+                    self._backend_name = backend_name
+                    self._controls = controls
 
                 last_time = first_time
                 fps_smooth = 0.0
 
                 while not self._stop_event.is_set():
+                    self._drain_commands(capture, backend_name)
                     ok, frame = capture.read()
                     if not ok or frame is None:
                         self._set_state("error", "Utracono sygnał z kamery. Sprawdź połączenie USB.")
@@ -270,3 +355,146 @@ class CameraStream:
                 capture.set(prop, value)
             except Exception:
                 pass
+
+    # ------------------------------------------------------------------
+    # Parametry kamery (zoom, ekspozycja, balans bieli itd.)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _capture_backend_name(capture) -> str:
+        try:
+            name = capture.getBackendName()
+            return str(name).strip() if name else ""
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _read_controls(
+        capture,
+        backend_name: str,
+        previous: dict[str, CameraControlState] | None,
+        reset_support: bool,
+    ) -> dict[str, CameraControlState]:
+        """Odczytuje wartości wszystkich parametrów bez zmieniania kamery."""
+        states: dict[str, CameraControlState] = {}
+        for spec in ALL_SPECS:
+            prop = camera_prop_id(spec)
+            if prop is None:
+                states[spec.key] = CameraControlState(spec.key, None, False)
+                continue
+            try:
+                raw = float(capture.get(prop))
+            except Exception:
+                raw = float("nan")
+            if not math.isfinite(raw):
+                states[spec.key] = CameraControlState(spec.key, None, False)
+                continue
+            prev = (previous or {}).get(spec.key)
+            if reset_support or prev is None:
+                supported = None
+            else:
+                supported = prev.supported
+            states[spec.key] = CameraControlState(spec.key, raw, supported)
+        return states
+
+    def _refresh_controls(
+        self, capture, backend_name: str, reset_support: bool = False
+    ) -> None:
+        with self._lock:
+            previous = dict(self._controls)
+        states = self._read_controls(
+            capture, backend_name, previous=previous, reset_support=reset_support
+        )
+        with self._lock:
+            self._controls = states
+
+    def _drain_commands(self, capture, backend_name: str) -> None:
+        """Wykonuje polecenia z kolejki w wątku posiadającym VideoCapture."""
+        while True:
+            try:
+                command = self._commands.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                if command.kind == "refresh":
+                    self._refresh_controls(capture, backend_name, reset_support=True)
+                    command.result.append(True)
+                elif command.kind == "set":
+                    command.result.append(
+                        self._apply_scale_command(capture, backend_name, command)
+                    )
+                elif command.kind == "toggle":
+                    command.result.append(
+                        self._apply_toggle_command(capture, backend_name, command)
+                    )
+                else:
+                    command.result.append(False)
+            except Exception:
+                command.result.append(False)
+            finally:
+                command.event.set()
+
+    def _apply_scale_command(
+        self, capture, backend_name: str, command: _CameraCommand
+    ) -> bool:
+        spec = BY_KEY.get(command.key)
+        prop = camera_prop_id(spec) if spec is not None else None
+        if prop is None:
+            return False
+        try:
+            ok = bool(capture.set(prop, float(command.value)))
+        except Exception:
+            ok = False
+        states = self._read_controls(capture, backend_name, previous=self._controls_snapshot(), reset_support=False)
+        state = states.get(command.key)
+        if state is not None:
+            states[command.key] = CameraControlState(
+                state.key, state.raw, True if ok else False
+            )
+        with self._lock:
+            self._controls = states
+        return ok
+
+    def _apply_toggle_command(
+        self, capture, backend_name: str, command: _CameraCommand
+    ) -> bool:
+        spec = BY_KEY.get(command.key)
+        prop = camera_prop_id(spec) if spec is not None else None
+        if prop is None:
+            return False
+
+        matched = False
+        last_raw: float | None = None
+        for candidate in toggle_candidates(command.key, command.enabled, backend_name):
+            try:
+                wrote = bool(capture.set(prop, float(candidate)))
+            except Exception:
+                wrote = False
+            try:
+                raw = float(capture.get(prop))
+            except Exception:
+                raw = float("nan")
+            if math.isfinite(raw):
+                last_raw = raw
+            if wrote and math.isfinite(raw):
+                state_ok = decode_toggle(command.key, raw, backend_name) == command.enabled
+                value_ok = abs(raw - candidate) <= 0.05
+                if state_ok or value_ok:
+                    matched = True
+                    break
+
+        states = self._read_controls(capture, backend_name, previous=self._controls_snapshot(), reset_support=False)
+        state = states.get(command.key)
+        if state is not None:
+            states[command.key] = CameraControlState(
+                state.key,
+                last_raw if last_raw is not None else state.raw,
+                matched,
+            )
+        with self._lock:
+            self._controls = states
+        return matched
+
+    def _controls_snapshot(self) -> dict[str, CameraControlState]:
+        with self._lock:
+            return dict(self._controls)

@@ -16,6 +16,14 @@ from tkinter import font as tkfont
 from tkinter import messagebox, simpledialog, ttk
 
 from .camera import CameraSnapshot, CameraStream, enumerate_cameras
+from .camera_controls import (
+    SCALE_SPECS,
+    TOGGLE_SPECS,
+    CameraControlState,
+    decode_toggle,
+    format_control_value,
+    spec_for_backend,
+)
 from .colors import ColorTracker, Detection, build_color_sample, suggest_color_name
 from .models import (
     RACE_MODE_BEST_LAP,
@@ -178,6 +186,18 @@ class CameraLapApp:
         # Blokada kierunku przejazdu (ustalana po pierwszym przejściu)
         self.direction_lock = DirectionLock(enabled=False)
 
+        # Parametry kamery (zoom, ekspozycja, balans bieli itd.)
+        self._camera_controls_snapshot: dict[str, CameraControlState] = {}
+        self._camera_backend_name = ""
+        self._camera_controls_signature: tuple | None = None
+        self._camera_control_widgets: dict[str, dict] = {}
+        self._camera_toggle_vars: dict[str, tk.BooleanVar] = {}
+        self._camera_toggle_widgets: dict[str, ttk.Checkbutton] = {}
+        self._camera_toggle_states: dict[str, bool] = {
+            spec.key: spec.default >= 0.5 for spec in TOGGLE_SPECS
+        }
+        self._camera_controls_syncing = False
+
         self._scale_widgets: dict[str, tuple] = {}
         self._icons = IconSet(self.root)
 
@@ -250,6 +270,18 @@ class CameraLapApp:
             foreground="#a9bdd2",
             font=self._font_normal,
             padding=(8, 4),
+        )
+        style.configure(
+            "CameraValue.TLabel",
+            background=BG,
+            foreground="#ffb066",
+            font=self._font_bold,
+        )
+        style.configure(
+            "CameraValueMuted.TLabel",
+            background=BG,
+            foreground=MUTED,
+            font=self._font_bold,
         )
         style.configure(
             "TLabelframe", background=BG, relief="solid", borderwidth=1, bordercolor=BORDER
@@ -571,6 +603,9 @@ class CameraLapApp:
         self.results_summary_var = tk.StringVar(value="")
         self.race_banner_var = tk.StringVar(value="")
         self.file_info_var = tk.StringVar(value=f"Katalog: {self.output_dir}")
+        self.camera_controls_status_var = tk.StringVar(
+            value="Podłącz kamerę, aby odczytać i regulować parametry."
+        )
 
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(1, weight=1)
@@ -578,6 +613,9 @@ class CameraLapApp:
         self._build_header()
         self._build_main_area()
         self._build_statusbar()
+        self.root.bind_all("<MouseWheel>", self._on_camera_mousewheel)
+        self.root.bind_all("<Button-4>", self._on_camera_mousewheel)
+        self.root.bind_all("<Button-5>", self._on_camera_mousewheel)
 
     def _build_header(self) -> None:
         header = ttk.Frame(self.root, padding=(10, 5, 10, 3))
@@ -753,16 +791,19 @@ class CameraLapApp:
         self.tab_zone = ttk.Frame(self.notebook, padding=10)
         self.tab_race = ttk.Frame(self.notebook, padding=10)
         self.tab_settings = ttk.Frame(self.notebook, padding=10)
+        self.tab_camera = ttk.Frame(self.notebook, padding=(4, 6, 4, 4))
         self.notebook.add(self.tab_objects, text="Autka i kolory")
         self.notebook.add(self.tab_zone, text="Strefa start/meta")
         self.notebook.add(self.tab_race, text="Wyścig")
         self.notebook.add(self.tab_settings, text="Ustawienia")
+        self.notebook.add(self.tab_camera, text="Kamera")
 
         self._tab_icons = {
             self.tab_objects: self._icons.get("car", 16, "#ff9a52"),
             self.tab_zone: self._icons.get("target", 16, "#22d3ee"),
             self.tab_race: self._icons.get("flag", 16, "#f1f5f9"),
             self.tab_settings: self._icons.get("gear", 16, "#9fb3c8"),
+            self.tab_camera: self._icons.get("camera", 16, "#ffb066"),
         }
         for tab, icon in self._tab_icons.items():
             self.notebook.tab(tab, image=icon, compound="left")
@@ -771,6 +812,7 @@ class CameraLapApp:
         self._build_zone_tab()
         self._build_race_tab()
         self._build_settings_tab()
+        self._build_camera_tab()
 
     def _build_results_panel(self, parent: ttk.Frame) -> None:
         results = ttk.LabelFrame(parent, text="Czasy i okrążenia", padding=(8, 6))
@@ -1362,6 +1404,483 @@ class CameraLapApp:
         self._scale_widgets[key] = (scale, value_var, fmt, low, high, step)
         return row + 2
 
+    # ------------------------------------------------------------------
+    # Zakładka "Kamera" - parametry kamery (OpenCV CAP_PROP_*)
+    # ------------------------------------------------------------------
+
+    def _build_camera_tab(self) -> None:
+        tab = self.tab_camera
+        tab.columnconfigure(0, weight=1)
+        tab.rowconfigure(0, weight=1)
+
+        self.camera_canvas = tk.Canvas(tab, bg=BG, highlightthickness=0, bd=0)
+        self.camera_scroll = ttk.Scrollbar(
+            tab, orient="vertical", command=self.camera_canvas.yview
+        )
+        self.camera_canvas.configure(yscrollcommand=self.camera_scroll.set)
+        self.camera_canvas.grid(row=0, column=0, sticky="nsew")
+        self.camera_scroll.grid(row=0, column=1, sticky="ns", padx=(4, 0))
+
+        inner = ttk.Frame(self.camera_canvas, padding=(6, 4, 8, 4))
+        self._camera_inner = inner
+        window_id = self.camera_canvas.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind(
+            "<Configure>",
+            lambda _e: self.camera_canvas.configure(
+                scrollregion=self.camera_canvas.bbox("all")
+            ),
+        )
+        self.camera_canvas.bind(
+            "<Configure>",
+            lambda e: self.camera_canvas.itemconfigure(window_id, width=e.width),
+        )
+        inner.columnconfigure(0, weight=1)
+        inner.columnconfigure(1, weight=1)
+
+        toggles_frame = ttk.Frame(inner)
+        toggles_frame.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        for index, spec in enumerate(TOGGLE_SPECS):
+            var = tk.BooleanVar(value=spec.default >= 0.5)
+            self._camera_toggle_vars[spec.key] = var
+            check = ttk.Checkbutton(
+                toggles_frame,
+                text=spec.label,
+                variable=var,
+                command=lambda key=spec.key: self._on_camera_toggle_changed(key),
+            )
+            check.grid(row=0, column=index, sticky="w", padx=(0, 14))
+            self._camera_toggle_widgets[spec.key] = check
+        toggles_frame.columnconfigure(3, weight=1)
+
+        left = ttk.Frame(inner)
+        left.grid(row=1, column=0, sticky="nsew", padx=(0, 8))
+        right = ttk.Frame(inner)
+        right.grid(row=1, column=1, sticky="nsew", padx=(8, 0))
+        left.columnconfigure(0, weight=1)
+        right.columnconfigure(0, weight=1)
+
+        spec_by_key = {spec.key: spec for spec in SCALE_SPECS}
+        left_keys = ("zoom", "focus", "exposure", "gain", "wb_temperature")
+        right_keys = ("brightness", "contrast", "saturation", "sharpness", "gamma")
+        for column_frame, keys in ((left, left_keys), (right, right_keys)):
+            row = 0
+            for key in keys:
+                spec = spec_by_key[key]
+                cell = ttk.Frame(column_frame)
+                cell.grid(row=row, column=0, sticky="ew", pady=(0, 6))
+                cell.columnconfigure(0, weight=1)
+                label = ttk.Label(cell, text=spec.label)
+                label.grid(row=0, column=0, sticky="w")
+                value_label = ttk.Label(
+                    cell,
+                    text="—",
+                    style="CameraValueMuted.TLabel",
+                    anchor="e",
+                )
+                value_label.grid(row=0, column=1, sticky="e", padx=(6, 0))
+                backend_spec = spec_for_backend(spec, "")
+                scale_var = tk.DoubleVar(value=backend_spec.default)
+                scale = ttk.Scale(
+                    cell,
+                    from_=backend_spec.minimum,
+                    to=backend_spec.maximum,
+                    variable=scale_var,
+                    orient="horizontal",
+                    command=lambda val, k=key: self._on_camera_scale_moved(k, float(val)),
+                )
+                scale.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(1, 0))
+                scale.bind(
+                    "<ButtonPress-1>",
+                    lambda _e, k=key: self._on_camera_scale_press(k),
+                )
+                scale.bind(
+                    "<ButtonRelease-1>",
+                    lambda _e, k=key: self._on_camera_scale_release(k),
+                )
+                scale.bind(
+                    "<KeyRelease>",
+                    lambda _e, k=key: self._on_camera_scale_key_release(k),
+                )
+                self._camera_control_widgets[key] = {
+                    "spec": spec,
+                    "scale": scale,
+                    "value_var": scale_var,
+                    "label": label,
+                    "value": value_label,
+                    "minimum": backend_spec.minimum,
+                    "maximum": backend_spec.maximum,
+                    "step": backend_spec.step,
+                    "dragging": False,
+                }
+                row += 1
+
+        bottom = ttk.Frame(inner)
+        bottom.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        bottom.columnconfigure(1, weight=1)
+        self.camera_read_btn = ttk.Button(
+            bottom,
+            text="Odczytaj z kamery",
+            command=self._on_camera_read_clicked,
+            image=self._icons.get("refresh", 15, TEXT),
+            compound="left",
+        )
+        self.camera_read_btn.grid(row=0, column=0, sticky="w")
+        ttk.Label(
+            bottom,
+            textvariable=self.camera_controls_status_var,
+            style="Muted.TLabel",
+            wraplength=380,
+            justify="left",
+        ).grid(row=0, column=1, sticky="w", padx=(10, 0))
+
+        ttk.Label(
+            inner,
+            text=(
+                "Dostępność i zakresy zależą od kamery, sterownika i backendu OpenCV. "
+                "Suwak zatwierdza wartość po zwolnieniu przycisku myszy; "
+                "nieobsługiwane parametry zostaną wyszarzone."
+            ),
+            style="Muted.TLabel",
+            wraplength=530,
+            justify="left",
+        ).grid(row=3, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+
+        self._reset_camera_controls_panel()
+
+    def _reset_camera_controls_panel(self) -> None:
+        self._camera_controls_signature = None
+        self._camera_controls_snapshot = {}
+        self._camera_backend_name = ""
+        for entry in self._camera_control_widgets.values():
+            entry["dragging"] = False
+            entry["scale"].configure(state="disabled")
+            entry["value"].configure(text="—", style="CameraValueMuted.TLabel")
+        for check in self._camera_toggle_widgets.values():
+            check.configure(state="disabled")
+        self.camera_read_btn.configure(state="disabled")
+        self.camera_controls_status_var.set(
+            "Podłącz kamerę, aby odczytać i regulować parametry."
+        )
+
+    @staticmethod
+    def _camera_controls_signature_for(snap: CameraSnapshot) -> tuple:
+        return (
+            snap.backend_name,
+            tuple(
+                (key, state.raw, state.supported)
+                for key, state in sorted(snap.controls.items())
+            ),
+        )
+
+    @staticmethod
+    def _round_camera_value(
+        value: float, minimum: float, maximum: float, step: float
+    ) -> float:
+        value = max(minimum, min(maximum, float(value)))
+        if step > 0:
+            value = minimum + round((value - minimum) / step) * step
+            value = max(minimum, min(maximum, value))
+        return round(value, 4)
+
+    def _apply_camera_controls_snapshot(
+        self,
+        controls: dict[str, CameraControlState],
+        backend_name: str,
+        force: bool = False,
+    ) -> None:
+        if not self._camera_control_widgets:
+            return
+        self._camera_backend_name = backend_name or ""
+        self._camera_controls_snapshot = dict(controls or {})
+        if not self._camera_controls_snapshot:
+            self._reset_camera_controls_panel()
+            self.camera_controls_status_var.set(
+                "Kamera nie udostępnia danych sterowania."
+            )
+            return
+
+        for spec in TOGGLE_SPECS:
+            state = self._camera_controls_snapshot.get(spec.key)
+            if state is not None and state.raw is not None:
+                auto = decode_toggle(spec.key, state.raw, self._camera_backend_name)
+                self._camera_toggle_states[spec.key] = auto
+                self._camera_controls_syncing = True
+                try:
+                    self._camera_toggle_vars[spec.key].set(auto)
+                finally:
+                    self._camera_controls_syncing = False
+
+        for key, entry in self._camera_control_widgets.items():
+            spec = spec_for_backend(entry["spec"], self._camera_backend_name)
+            minimum, maximum = spec.minimum, spec.maximum
+            state = self._camera_controls_snapshot.get(key)
+            if state is not None and state.raw is not None:
+                if state.raw < minimum:
+                    minimum = float(math.floor(state.raw / 10.0) * 10)
+                if state.raw > maximum:
+                    maximum = float(math.ceil(state.raw / 50.0) * 50)
+            if (
+                minimum != entry["minimum"]
+                or maximum != entry["maximum"]
+                or spec.step != entry["step"]
+            ):
+                entry["minimum"] = minimum
+                entry["maximum"] = maximum
+                entry["step"] = spec.step
+                entry["scale"].configure(from_=minimum, to=maximum)
+            if state is not None and state.raw is not None and not entry["dragging"]:
+                value = max(minimum, min(maximum, float(state.raw)))
+                entry["value_var"].set(value)
+        self._update_camera_control_states()
+
+    def _update_camera_control_states(self) -> None:
+        snapshot = self._camera_controls_snapshot
+        for spec in TOGGLE_SPECS:
+            state = snapshot.get(spec.key)
+            supported = state is not None and state.supported is not False
+            self._camera_toggle_widgets[spec.key].configure(
+                state="normal" if supported else "disabled"
+            )
+        for key, entry in self._camera_control_widgets.items():
+            spec = entry["spec"]
+            state = snapshot.get(key)
+            supported = state is not None and state.supported is not False
+            auto_blocked = bool(
+                spec.auto_key and self._camera_toggle_states.get(spec.auto_key, False)
+            )
+            enabled = supported and not auto_blocked
+            entry["scale"].configure(state="normal" if enabled else "disabled")
+            if not supported:
+                entry["value"].configure(
+                    text="niedostępne", style="CameraValueMuted.TLabel"
+                )
+                continue
+            if entry["dragging"]:
+                continue
+            raw = state.raw if state is not None and state.raw is not None else None
+            if raw is None:
+                entry["value"].configure(text="—", style="CameraValueMuted.TLabel")
+                continue
+            text = format_control_value(key, raw, self._camera_backend_name)
+            entry["value"].configure(
+                text=text,
+                style="CameraValueMuted.TLabel" if auto_blocked else "CameraValue.TLabel",
+            )
+        self.camera_read_btn.configure(
+            state="normal" if snapshot else "disabled"
+        )
+
+    def _sync_camera_controls_from_process(self, snap: CameraSnapshot) -> None:
+        if not getattr(self, "camera_read_btn", None):
+            return
+        if not snap.controls:
+            if self._camera_controls_signature != ("__empty__",):
+                self._camera_controls_signature = ("__empty__",)
+                self._reset_camera_controls_panel()
+                self.camera_controls_status_var.set(
+                    "Kamera nie udostępnia danych sterowania."
+                )
+            return
+        signature = self._camera_controls_signature_for(snap)
+        if signature == self._camera_controls_signature:
+            return
+        first_sync = self._camera_controls_signature in (None, ("__empty__",))
+        self._camera_controls_signature = signature
+        self._apply_camera_controls_snapshot(snap.controls, snap.backend_name)
+        if first_sync:
+            self.camera_controls_status_var.set(
+                f"Kamera {self._camera_index_connected} | backend: "
+                f"{snap.backend_name or '—'}. Wybierz parametr i przesuń suwak."
+            )
+
+    def _sync_camera_controls_from_stream_now(self) -> None:
+        stream = self.camera
+        if stream is None or not hasattr(stream, "snapshot"):
+            return
+        try:
+            snap = stream.snapshot()
+        except Exception:
+            return
+        if snap.state != "live" or not snap.controls:
+            return
+        self._camera_controls_signature = self._camera_controls_signature_for(snap)
+        self._apply_camera_controls_snapshot(snap.controls, snap.backend_name)
+
+    def _on_camera_scale_moved(self, key: str, value: float) -> None:
+        entry = self._camera_control_widgets.get(key)
+        if entry is None or not entry["dragging"]:
+            return
+        rounded = self._round_camera_value(
+            value, entry["minimum"], entry["maximum"], entry["step"]
+        )
+        entry["value"].configure(
+            text=format_control_value(key, rounded, self._camera_backend_name),
+            style="CameraValue.TLabel",
+        )
+
+    def _on_camera_scale_press(self, key: str) -> None:
+        entry = self._camera_control_widgets.get(key)
+        if entry is not None and not entry["scale"].instate(["disabled"]):
+            entry["dragging"] = True
+
+    def _on_camera_scale_release(self, key: str) -> None:
+        entry = self._camera_control_widgets.get(key)
+        if entry is None or not entry["dragging"]:
+            return
+        entry["dragging"] = False
+        if entry["scale"].instate(["disabled"]):
+            return
+        value = self._round_camera_value(
+            float(entry["scale"].get()),
+            entry["minimum"],
+            entry["maximum"],
+            entry["step"],
+        )
+        entry["value_var"].set(value)
+        self._apply_camera_control_value(key, value)
+
+    def _on_camera_scale_key_release(self, key: str) -> None:
+        entry = self._camera_control_widgets.get(key)
+        if entry is None or entry["scale"].instate(["disabled"]):
+            return
+        value = self._round_camera_value(
+            float(entry["scale"].get()),
+            entry["minimum"],
+            entry["maximum"],
+            entry["step"],
+        )
+        self._apply_camera_control_value(key, value)
+
+    def _apply_camera_control_value(self, key: str, value: float) -> bool:
+        entry = self._camera_control_widgets.get(key)
+        if entry is None:
+            return False
+        spec = entry["spec"]
+        stream = self.camera
+        if (
+            stream is None
+            or not hasattr(stream, "set_control")
+            or self._camera_snapshot.state != "live"
+        ):
+            self.camera_controls_status_var.set("Kamera nie jest gotowa.")
+            return False
+        ok = bool(stream.set_control(key, float(value)))
+        self._sync_camera_controls_from_stream_now()
+        if ok:
+            state = self._camera_controls_snapshot.get(key)
+            if state is not None and state.raw is not None:
+                shown = format_control_value(key, state.raw, self._camera_backend_name)
+            else:
+                shown = format_control_value(key, value, self._camera_backend_name)
+            self.camera_controls_status_var.set(f"Ustawiono {spec.label}: {shown}")
+            self._log_camera_control_change(spec.label, shown)
+        else:
+            self.camera_controls_status_var.set(
+                f"Kamera nie obsługuje parametru: {spec.label}."
+            )
+            self.set_status(
+                f"Kamera nie obsługuje parametru: {spec.label}.", "warn"
+            )
+        return ok
+
+    def _on_camera_toggle_changed(self, key: str) -> None:
+        if self._camera_controls_syncing:
+            return
+        var = self._camera_toggle_vars.get(key)
+        if var is None:
+            return
+        spec = next((item for item in TOGGLE_SPECS if item.key == key), None)
+        if spec is None:
+            return
+        enabled = bool(var.get())
+        stream = self.camera
+        ready = (
+            stream is not None
+            and hasattr(stream, "set_toggle")
+            and self._camera_snapshot.state == "live"
+        )
+        if not ready:
+            self._camera_controls_syncing = True
+            try:
+                var.set(not enabled)
+            finally:
+                self._camera_controls_syncing = False
+            self.camera_controls_status_var.set("Kamera nie jest gotowa.")
+            return
+        ok = bool(stream.set_toggle(key, enabled))
+        if ok:
+            self._camera_toggle_states[key] = enabled
+            text = "włączone" if enabled else "wyłączone"
+            self.camera_controls_status_var.set(f"{spec.label}: {text}")
+            self._log_camera_control_change(spec.label, text)
+            self._sync_camera_controls_from_stream_now()
+        else:
+            self._camera_controls_syncing = True
+            try:
+                var.set(not enabled)
+            finally:
+                self._camera_controls_syncing = False
+            self.camera_controls_status_var.set(
+                f"Kamera nie obsługuje parametru: {spec.label}."
+            )
+            self.set_status(
+                f"Kamera nie obsługuje parametru: {spec.label}.", "warn"
+            )
+            self._sync_camera_controls_from_stream_now()
+
+    def _on_camera_read_clicked(self) -> None:
+        stream = self.camera
+        if (
+            stream is None
+            or not hasattr(stream, "refresh_controls")
+            or self._camera_snapshot.state != "live"
+        ):
+            self.camera_controls_status_var.set("Kamera nie jest gotowa.")
+            return
+        if bool(stream.refresh_controls()):
+            self._sync_camera_controls_from_stream_now()
+            self.camera_controls_status_var.set(
+                "Odczytano aktualne parametry z kamery."
+            )
+        else:
+            self.camera_controls_status_var.set(
+                "Nie udało się odczytać parametrów z kamery."
+            )
+
+    def _log_camera_control_change(self, label: str, value_text: str) -> None:
+        if self.logger is None:
+            return
+        try:
+            self.logger.log_note(
+                datetime.now(),
+                self.timer.elapsed(),
+                f"KAMERA | {label}: {value_text}",
+            )
+        except Exception:
+            pass
+
+    def _on_camera_mousewheel(self, event) -> str | None:
+        try:
+            if str(self.notebook.select()) != str(self.tab_camera):
+                return None
+        except (tk.TclError, AttributeError):
+            return None
+        canvas = getattr(self, "camera_canvas", None)
+        if canvas is None:
+            return None
+        num = getattr(event, "num", None)
+        if num == 4:
+            delta = -1
+        elif num == 5:
+            delta = 1
+        else:
+            raw_delta = getattr(event, "delta", 0)
+            if not raw_delta:
+                return None
+            delta = -1 if raw_delta > 0 else 1
+        canvas.yview_scroll(delta, "units")
+        return "break"
+
     def _build_statusbar(self) -> None:
         status = ttk.Frame(self.root, padding=(10, 0, 10, 8))
         status.grid(row=2, column=0, sticky="ew")
@@ -1617,6 +2136,8 @@ class CameraLapApp:
         self._view = None
         self._last_frame_seq = -1
         self._last_camera_state = "connecting"
+        self._reset_camera_controls_panel()
+        self.camera_controls_status_var.set(f"Łączenie z kamerą {index}...")
 
         self.profile.camera_index = index
         self._set_camera_combo_value(index)
@@ -1647,6 +2168,7 @@ class CameraLapApp:
         self._last_frame_seq = -1
         self._camera_snapshot = CameraSnapshot(None, 0, "stopped", "", 0.0, 0, 0)
         self._last_camera_state = "stopped"
+        self._reset_camera_controls_panel()
         if not keep_frozen:
             self._display_frame = None
             self._overlay_detections = []
@@ -1664,6 +2186,10 @@ class CameraLapApp:
         self._last_frame_seq = -1
         self._camera_snapshot = CameraSnapshot(None, 0, "stopped", "", 0.0, 0, 0)
         self._last_camera_state = "stopped"
+        self._reset_camera_controls_panel()
+        self.camera_controls_status_var.set(
+            "Brak obrazu z kamery — parametry niedostępne."
+        )
 
         auto_paused = False
         if self.timer.state == SessionState.RUNNING:
@@ -1734,6 +2260,8 @@ class CameraLapApp:
                         f"({snap.width}x{snap.height}).",
                         "ok",
                     )
+
+        self._sync_camera_controls_from_process(snap)
 
         if snap.seq != self._last_frame_seq:
             self._last_frame_seq = snap.seq
