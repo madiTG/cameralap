@@ -69,7 +69,7 @@ from .ui_icons import IconSet
 DASH = "--:--.---"
 COUNTDOWN_STEP_MS = 1000
 START_FLASH_SECONDS = 0.9
-CAMERA_FPS_OPTIONS = (15, 25, 30, 50, 60, 120)
+CAMERA_FPS_OPTIONS = (15, 25, 30, 50, 60, 90, 120)
 
 # Paleta "racing dark"
 BG = "#0d131c"
@@ -199,6 +199,8 @@ class CameraLapApp:
         }
         self._camera_controls_syncing = False
         self._fps_mismatch_warned = False
+        self._last_render_time = 0.0
+        self._last_ui_update = 0.0
 
         self._scale_widgets: dict[str, tuple] = {}
         self._icons = IconSet(self.root)
@@ -2234,6 +2236,8 @@ class CameraLapApp:
         self._last_frame_seq = -1
         self._last_camera_state = "connecting"
         self._fps_mismatch_warned = False
+        self._last_render_time = 0.0
+        self._last_ui_update = 0.0
         fps = int(self.profile.camera_fps)
         self._reset_camera_controls_panel()
         self.camera_controls_status_var.set(
@@ -2457,7 +2461,10 @@ class CameraLapApp:
                         break
                 self._refresh_results_table(force=True)
 
-        self._render_display()
+        render_now = time.monotonic()
+        if render_now - self._last_render_time >= 0.028:
+            self._last_render_time = render_now
+            self._render_display()
 
     def _render_display(self) -> None:
         if self._closing:
@@ -4017,18 +4024,38 @@ class CameraLapApp:
                 self.set_status(message, "error")
                 messagebox.showwarning("Zapis profilu", message, parent=self.root)
 
+    def _tick_interval_ms(self) -> int:
+        """Dobiera częstotliwość pętli do FPS kamery (dla 60+ Hz)."""
+        if (
+            self.camera is None
+            or self._camera_snapshot.state != "live"
+            or self._last_camera_state != "live"
+            or self._frozen
+        ):
+            return 20
+        requested = float(self.profile.camera_fps)
+        measured = self._camera_snapshot.fps
+        target = measured if measured > 1.0 else requested
+        if target <= 35.0:
+            return 20
+        return max(6, int(1000.0 / (target * 1.1)))
+
     def _tick(self) -> None:
         self._tick_after_id = None
         if self._closing:
             return
         try:
+            now = time.monotonic()
             self._process_camera()
-            if self._start_flash_until and time.monotonic() >= self._start_flash_until:
+            if self._start_flash_until and now >= self._start_flash_until:
                 self._start_flash_until = 0.0
                 self._draw_overlays_if_possible()
-            self._update_session_labels()
-            self._refresh_results_table()
-            self._update_camera_info()
+            # Przy 90-120 fps wykrywanie idzie co klatkę, a UI odświeżamy ~33 Hz.
+            if now - self._last_ui_update >= 0.03:
+                self._last_ui_update = now
+                self._update_session_labels()
+                self._refresh_results_table()
+                self._update_camera_info()
         except tk.TclError:
             if self._closing:
                 return
@@ -4038,7 +4065,7 @@ class CameraLapApp:
             self.set_status(f"Nieoczekiwany błąd: {exc}", "error")
         finally:
             if not self._closing:
-                self._tick_after_id = self.root.after(20, self._tick)
+                self._tick_after_id = self.root.after(self._tick_interval_ms(), self._tick)
 
     def _cancel_after_callback(self, attribute: str) -> None:
         after_id = getattr(self, attribute, None)

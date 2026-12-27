@@ -26,8 +26,9 @@ zaznaczonych raz na podglądzie. Program działa na Windows i Ubuntu.
 - sterowanie parametrami kamery w zakładce **Kamera**: zoom, ostrość/autofokus,
   ekspozycja/auto ekspozycja, czułość/ISO (Gain), balans bieli/auto WB,
   jasność, kontrast, nasycenie, ostrość obrazu i gamma (zależnie od sprzętu),
-- wybór **FPS kamery** (15, 25, 30, 50, 60, 120; domyślnie 30) z zapisem
-  w profilu i automatycznym trybem MJPG powyżej 30 FPS,
+- wybór **FPS kamery** (15, 25, 30, 50, 60, 90, 120; domyślnie 30) z zapisem
+  w profilu, automatycznym trybem MJPG powyżej 30 FPS i przyspieszaną pętlą
+  przetwarzania przy wysokich wartościach (np. 90 FPS → 10 ms),
 - tryb wyścigu z ustawianym dystansem (np. 20 okrążeń) i dwoma trybami:
   **Kto pierwszy** oraz **Najlepszy czas** (najkrótsze pojedyncze okrążenie),
 - baner z ustawieniami wyścigu, aktualnym liderem i wynikiem końcowym,
@@ -152,7 +153,7 @@ Jeśli kamera nie jest widoczna, sprawdź `ls -la /dev/video*`.
    Blokadę można wyłączyć - wtedy liczone są przejazdy w obu kierunkach.
 6. **Kamera (parametry).** W zakładce **Kamera** możesz na żywo zmieniać
    parametry kamery udostępniane przez OpenCV:
-   - **FPS kamery** - wybór 15, 25, 30, 50, 60 lub 120 FPS (domyślnie 30).
+   - **FPS kamery** - wybór 15, 25, 30, 50, 60, 90 lub 120 FPS (domyślnie 30).
      Zmiana FPS ponownie łączy kamerę. Dla wartości powyżej 30 FPS aplikacja
      najpierw prosi o kompresję MJPG (zwykle potrzebną przy USB 2.0).
      Rzeczywisty FPS widać na pasku informacyjnym kamery; jeśli jest wyraźnie
@@ -292,8 +293,12 @@ Przykładowy fragment raportu:
   FPS. Powyżej 30 FPS aplikacja najpierw ustawia FOURCC `MJPG`, bo przy USB 2.0
   tryb 60 FPS w 720p zwykle wymaga kompresji. Rzeczywisty FPS jest mierzony
   z odstępów klatek; jeśli po chwili jest niższy niż 80% wybranego, aplikacja
-  pokazuje jednorazowe ostrzeżenie. Na Ubuntu listę dostępnych trybów
-  (rozdzielczość, FPS, MJPG/YUYV) pokazuje
+  pokazuje jednorazowe ostrzeżenie. Przy trybach powyżej 35 FPS pętla
+  przetwarzania przyspiesza proporcjonalnie do zmierzonego FPS (60 FPS → ok.
+  15 ms, 90 FPS → ok. 10 ms, 120 FPS → ok. 7 ms), żeby wykrywanie odbierało
+  każdą klatkę; podgląd na canvasie jest odświeżany ok. 33 Hz, a tabela
+  wyników ok. 12 Hz, żeby nie przeciążać Tkintera. Na Ubuntu listę dostępnych
+  trybów (rozdzielczość, FPS, MJPG/YUYV) pokazuje
   `v4l2-ctl --device /dev/video0 --list-formats-ext`.
 
 ## Ważne wskazówki i ograniczenia
@@ -368,12 +373,13 @@ Przykładowy fragment raportu:
   dostarcza własne narzędzie do ustawiania zoomu/ekspozycji, ustaw tam
   parametry przed uruchomieniem pomiaru. Przycisk **Odczytaj z kamery**
   odświeża wartości i ponownie włącza kontrolki po wcześniejszym odrzuceniu.
-- **Wybrany FPS nie jest osiągany (np. 60 FPS, a kamera działa ~30 FPS).**
-  Sprawdź `v4l2-ctl --device /dev/video0 --list-formats-ext`: tryb 60 FPS
-  zwykle jest dostępny tylko przy 720p i kompresji MJPG (aplikacja prosi
+- **Wybrany FPS nie jest osiągany (np. 60 lub 90 FPS, a kamera działa ~30 FPS).**
+  Sprawdź `v4l2-ctl --device /dev/video0 --list-formats-ext`: tryby 60/90 FPS
+  zwykle są dostępne tylko przy 720p i kompresji MJPG (aplikacja prosi
   o MJPG automatycznie powyżej 30 FPS) albo tylko w niższej rozdzielczości.
-  Kamera może też być podłączona przez wolny port USB 2.0 / hub. Wybierz
-  najwyższy FPS, który kamera faktycznie oferuje w 1280x720.
+  Np. Logitech Brio 4K ma 720p do 90 FPS, ale wymaga portu USB 3.0. Kamera
+  może być podłączona przez wolny port USB 2.0 / hub. Wybierz najwyższy FPS,
+  który kamera faktycznie oferuje w 1280x720.
 - **Błędy V4L2 przy przesuwaniu suwaków na Ubuntu** (np. `VIDIOC_S_CTRL:
   Invalid argument`, `Unsupported property`, `VIDIOC_G_CTRL`). Aplikacja
   wykrywa dostępne kontrolki i ich zakresy natywnie przez `VIDIOC_QUERYCTRL`,
