@@ -1,0 +1,250 @@
+# Camera Lap - licznik okrążeń RC
+
+Okienkowa aplikacja w Pythonie (Tkinter + OpenCV + Pillow) do pomiaru czasów
+okrążeń na torze RC. Kamera jest skierowana na linię start/meta, a autka są
+rozpoznawane po kolorowych naklejkach (np. zielonych, czerwonych, niebieskich)
+zaznaczonych raz na podglądzie. Program działa na Windows i Ubuntu.
+
+## Najważniejsze funkcje
+
+- podgląd obrazu z kamery USB na żywo,
+- wybór kamery (automatyczne wyszukiwanie, lista indeksów, ponowne łączenie),
+- zaznaczanie prostokątnego obszaru aktywacji (start/meta) myszką na podglądzie,
+- definiowanie dowolnej liczby autek; każde autko może mieć kilka próbek kolorów
+  (np. kilka naklejek),
+- wykrywanie autek na podstawie progowania HSV + filtrowania powierzchni plamki,
+- zliczanie okrążeń po wjechaniu w obszar aktywacji (z histerezą i minimalnym
+  czasem między okrążeniami),
+- tabela wyników na żywo: liczba okrążeń, ostatnie okrążenie, najlepsze,
+  aktualnie mierzone okrążenie i czas łączny,
+- przyciski Start / Pauza / Wznów / Zakończ sesję, automatyczna pauza przy
+  utracie obrazu z kamery,
+- zapis raportu sesji do pliku tekstowego,
+- automatyczny profil sesji JSON z autkami, kolorami, strefą, ustawieniami i
+  wybraną kamerą - autka rejestruje się tylko raz.
+
+## Wymagania
+
+- Python 3.10 lub nowszy (testowano na 3.12 i 3.15),
+- system Windows 10/11 albo Ubuntu 22.04/24.04 (lub nowszy),
+- kamera USB (wbudowana lub zewnętrzna),
+- biblioteki z `requirements.txt`: `opencv-python`, `Pillow`, `numpy`.
+- Tkinter jest częścią Pythona na Windows; na Ubuntu instaluje się go pakietem
+  `python3-tk`.
+
+## Instalacja i uruchomienie
+
+### Windows
+
+1. Zainstaluj Python 3.10+ z <https://www.python.org/downloads/>. Podczas
+   instalacji zaznacz **Add python.exe to PATH** (Tkinter instaluje się razem
+   z Pythonem).
+2. Uruchom `run_windows.bat` (dwuklik lub z wiersza poleceń). Skrypt utworzy
+   środowisko `.venv` obok projektu, zainstaluje zależności i uruchomi
+   aplikację.
+
+Ręcznie:
+
+```bat
+py -3 -m venv .venv
+.venv\Scripts\activate
+python -m pip install -r requirements.txt
+python main.py
+```
+
+### Ubuntu
+
+```bash
+sudo apt update
+sudo apt install python3 python3-venv python3-tk libgl1 libglib2.0-0
+chmod +x run_ubuntu.sh
+./run_ubuntu.sh
+```
+
+Ręcznie:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python main.py
+```
+
+Dostęp do kamery: użytkownik powinien należeć do grupy `video`
+(`sudo usermod -aG video $USER`, następnie wylogowanie i ponowne zalogowanie).
+Jeśli kamera nie jest widoczna, sprawdź `ls -la /dev/video*`.
+
+## Pierwsze uruchomienie - krok po kroku
+
+1. **Kamera.** Po starcie program wyszukuje dostępne kamery i próbuje podłączyć
+   zapisaną wcześniej (domyślnie kamerę 0). Kamerę można zmienić listą
+   rozwijaną, odświeżyć listę przyciskiem **Odśwież** i rozłączyć/podłączyć
+   przyciskiem **Połącz / Rozłącz**. Przycisk **Zamroź obraz** zatrzymuje
+   klatkę na podglądzie (przydatne przy precyzyjnym zaznaczaniu).
+2. **Autka i kolory.** Przejdź do zakładki **Autka i kolory**:
+   - kliknij **Dodaj auto** i podaj nazwę (np. `Czerwony Bolid`),
+   - obraz zatrzyma się automatycznie; przeciągnij myszką prostokąt wokół
+     samej kolorowej naklejki na karoserii,
+   - program wyliczy próbkę koloru (HSV + RGB) i nada jej nazwę (np.
+     `czerwony`); na podglądzie pojawi się ramka wykrytego autka,
+   - aby dodać kolejną naklejkę temu samemu autku, zaznacz je na liście i
+     kliknij **Dodaj kolor**,
+   - przyciski **Zmień nazwę** i **Usuń zaznaczone** pozwalają zarządzać
+     listą; zaznaczenie koloru (dziecka) i usunięcie usuwa tylko ten kolor.
+   - Po zakończeniu kliknij **Wznów obraz**, aby wrócić do podglądu na żywo.
+3. **Strefa start/meta.** W zakładce **Strefa start/meta** kliknij
+   **Zaznacz strefę** i przeciągnij prostokąt wzdłuż linii start/meta (taki,
+   przez który przejeżdżają autka). Obszar można usunąć przyciskiem
+   **Usuń strefę**.
+4. **Ustawienia wykrywania.** W zakładce **Ustawienia** dostrajasz suwaki
+   (działają od razu na podglądzie, również na zatrzymanej klatce):
+   - **Tolerancja odcienia (HSV)** - szerokość zakresu barwy wokół próbki;
+   - **Margines nasycenia i jasności S/V** - tolerancja na cień i prześwietlenie;
+   - **Minimalna powierzchnia plamki (%)** - odrzuca zbyt małe plamki (szum);
+   - **Maksymalna powierzchnia plamki (%)** - odrzuca duże obiekty tła w tym
+     samym kolorze;
+   - **Minimalny czas między okrążeniami** - zabezpiecza przed podwójnym
+     zliczeniem tego samego przejazdu.
+5. **Sesja.** Kliknij **Start sesji**. Od tego momentu:
+   - pierwsze przejście autka przez strefę kończy okrążenie nr 1 (czas liczony
+     od startu sesji),
+   - kolejne przejścia kończą kolejne okrążenia (czas od poprzedniego przejścia),
+   - **Pauza** wstrzymuje zegar i ignoruje przejazdy; **Wznów** kontynuuje pomiar
+     bez doliczania czasu pauzy,
+   - **Zakończ sesję** zapisuje podsumowanie do raportu tekstowego.
+   - Jeśli obraz z kamery zaginie w trakcie pomiaru, sesja przechodzi w pauzę
+     automatycznie. Po ponownym podłączeniu kamery kliknij **Wznów**.
+
+### Tabela „Czasy i okrążenia”
+
+| Kolumna | Znaczenie |
+| --- | --- |
+| Auto | nazwa autka z profilu |
+| Okr. | liczba zaliczonych okrążeń w sesji |
+| Ostatnie | czas ostatniego zaliczonego okrążenia |
+| Najlepsze | najkrótsze okrążenie w sesji |
+| Aktualne | czas bieżącego okrążenia (rośnie na żywo; przed pierwszym przejazdem liczony od startu sesji) |
+| Łącznie | aktywny czas sesji w chwili ostatniego zaliczonego okrążenia |
+
+## Pliki zapisywane przez aplikację
+
+Pliki powstają w **katalogu, z którego uruchomiono program** (bieżący katalog
+roboczy procesu; skrypty `run_windows.bat` i `run_ubuntu.sh` nie zmieniają go):
+
+- `sesja_RRRRMMDD_HHMMSS.txt` - raport tekstowy UTF-8 z danej sesji: nagłówek
+  (data, kamera, strefa, autka i kolory), wszystkie zdarzenia (start, okrążenia,
+  pauzy, wznowienia, zakończenie) oraz podsumowanie z listą czasów okrążeń.
+  Każda linia jest od razu zapisywana na dysk.
+- `profil_sesji.json` - profil sesji zapisywany automatycznie obok raportów:
+  autka, próbki kolorów, obszar aktywacji, parametry wykrywania, minimalny czas
+  okrążenia oraz wybrana kamera. Przy następnym uruchomieniu jest wczytywany
+  automatycznie, więc autek nie trzeba rejestrować od nowa. Aby zacząć od
+  pustej konfiguracji, wystarczy usunąć lub zmienić nazwę tego pliku.
+
+Przykładowy fragment raportu:
+
+```text
+--- ZDARZENIA ---
+[14:05:02.120] +00:02.120 | START SESJI
+[14:05:09.845] +00:09.845 | AUTO: Czerwony Bolid | OKRĄŻENIE: 1 | CZAS OKR.: 00:09.845 | ŁĄCZNIE: 00:09.845
+[14:05:18.101] +00:18.101 | AUTO: Czerwony Bolid | OKRĄŻENIE: 2 | CZAS OKR.: 00:08.256 | ŁĄCZNIE: 00:18.101
+```
+
+## Jak działa wykrywanie i liczenie okrążeń
+
+- **Próbka koloru.** Z zaznaczonego prostokąta odrzucane są piksele szare,
+  czarne i białe (karoseria), a następnie wyznaczany jest średni odcień
+  (z poprawną obsługą czerwieni na granicy 0/179) oraz zakresy nasycenia
+  i jasności. Dzięki temu naklejka jest wykrywana także w cieniu i przy
+  zmiennym oświetleniu, w granicach ustawionych suwakami.
+- **Wykrywanie autka.** Dla każdego autka łączone są maski wszystkich jego
+  próbek, czyszczone filtrem morfologicznym, a następnie wybierana jest plamka
+  o powierzchni mieszczącej się w limitach. Jeśli autko ma kilka kolorów,
+  wybierana jest największa/ najbliższa poprzedniej pozycji plamka.
+- **Stabilizacja.** Tracker pamięta poprzednie położenie i prędkość, co
+  ogranicza przeskakiwanie między podobnymi plamkami. Ta sama plamka nie może
+  zostać przypisana dwóm autkom jednocześnie.
+- **Obszar aktywacji.** Okrążenie jest zaliczane w chwili przejścia środka
+  wykrytej plamki z zewnątrz do wnętrza strefy. Autko musi najpierw opuścić
+  strefę, żeby kolejne wejście zostało policzone. Krótkie zaniki wykrycia
+  (do ok. 0,8 s) nie resetują stanu. Pierwsza klatka po starcie sesji tylko
+  ustala położenie autek, więc autko stojące w strefie w chwili startu nie
+  dostaje natychmiastowego „darmowego” okrążenia.
+- **Kierunek przejazdu.** Aplikacja nie rozróżnia kierunku wjazdu w strefę -
+  liczy każde wejście od zewnątrz do wnętrza.
+
+## Ważne wskazówki i ograniczenia
+
+- Każde autko powinno mieć **własny, unikalny zestaw kolorów** (np. czerwona
+  naklejka = Auto 1, zielona = Auto 2, niebieska = Auto 3). Jeśli dwa autka mają
+  identyczne kolory, programu nie da się rozróżnić, które jest które.
+- Zaznaczaj możliwie ciasno samą naklejkę, unikając fragmentów tła w tym samym
+  kolorze. Duże jednokolorowe przedmioty w kadrze (kubki, markery, ubrania)
+  mogą być wykrywane - pomaga zmniejszenie maksymalnej powierzchni plamki.
+- Kamera powinna być nieruchoma, a oświetlenie w miarę stabilne. Unikaj
+  silnych odbić światła na naklejkach; w razie potrzeby zwiększ margines S/V
+  lub tolerancję odcienia.
+- Strefa start/meta powinna być na tyle szeroka, żeby autko nie przeskakiwało
+  jej w jednej klatce, ale na tyle wąska, żeby autko opuszczało ją między
+  okrążeniami.
+- Pomiar opiera się na obrazie z kamery (zwykle 25-30 FPS), więc dokładność
+  czasów jest ograniczona opóźnieniem kamery i przetwarzania (rzędu kilkudziesięciu
+  milisekund). Do zastosowań hobbystycznych na torze RC jest to zwykle
+  wystarczające.
+- Program nie jest systemem antycheatowym - nie mierzy pełnych okrążeń ani
+  kierunku jazdy, tylko przejścia przez zaznaczony obszar.
+
+## Rozwiązywanie problemów
+
+- **Brak obrazu / „Nie udało się otworzyć kamery”.** Sprawdź, czy kamera nie
+  jest używana przez inny program (przeglądarka, komunikator). Kliknij
+  **Odśwież**, wybierz inny indeks z listy (na Windows próbowane są indeksy
+  0-5, na Ubuntu urządzenia `/dev/video*`) i kliknij **Połącz**. Na Ubuntu
+  sprawdź uprawnienia do `/dev/video*` i grupę `video`.
+- **Czarny podgląd na Ubuntu / błąd `libGL.so.1`.** Zainstaluj
+  `sudo apt install libgl1 libglib2.0-0`.
+- **Brak modułu `tkinter` na Ubuntu.** Zainstaluj `sudo apt install python3-tk`
+  i utwórz środowisko wirtualne ponownie (albo uruchom `run_ubuntu.sh`, który
+  sprawdzi ten warunek).
+- **Autko nie jest wykrywane.** Upewnij się, że obraz nie jest zatrzymany
+  (przycisk **Wznów obraz**), a następnie na zatrzymanej klatce zwiększ
+  tolerancję odcienia i margines S/V, zmniejsz minimalną powierzchnię plamki
+  albo dodaj dodatkową próbkę koloru. Sprawdź, czy prostokąt próbki obejmował
+  kolorową naklejkę, a nie białą/czarną karoserię.
+- **Wykrywane jest tło.** Zmniejsz maksymalną powierzchnię plamki, zmniejsz
+  tolerancję odcienia / margines S/V lub dodaj autku bardziej charakterystyczny
+  kolor.
+- **Uszkodzony profil `profil_sesji.json`.** Program pokaże ostrzeżenie i
+  wystartuje z pustym profilem; usuń lub popraw uszkodzony plik. Raporty sesji
+  `sesja_*.txt` są niezależne od profilu.
+
+## Testy
+
+Testy jednostkowe nie wymagają kamery ani ekranu:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+Po aktywacji środowiska wirtualnego na Windows:
+`.venv\Scripts\python -m unittest discover -s tests -v`.
+
+## Struktura projektu
+
+```text
+main.py                 # punkt uruchomienia
+requirements.txt        # zależności Pythona
+run_windows.bat         # uruchomienie na Windows (tworzy .venv)
+run_ubuntu.sh           # uruchomienie na Ubuntu (tworzy .venv)
+cameralap/
+  app.py                # interfejs Tkinter, podgląd, rysowanie, sesja
+  camera.py             # wykrywanie kamer i wątek strumienia wideo
+  colors.py             # próbki HSV, maski, tracker autek
+  models.py             # model profilu, autek, kolorów i strefy
+  storage.py            # profil JSON i raport tekstowy sesji
+  timing.py             # pomiar czasu, okrążenia, strefa aktywacji
+tests/
+  test_colors.py
+  test_models_storage.py
+  test_timing.py
+```

@@ -1,0 +1,2415 @@
+"""Okienkowa aplikacja Camera Lap (Tkinter + OpenCV)."""
+
+from __future__ import annotations
+
+import math
+import threading
+import time
+import traceback
+from datetime import datetime
+from pathlib import Path
+
+import cv2
+import tkinter as tk
+from PIL import Image, ImageTk
+from tkinter import font as tkfont
+from tkinter import messagebox, simpledialog, ttk
+
+from .camera import CameraSnapshot, CameraStream, enumerate_cameras
+from .colors import ColorTracker, Detection, build_color_sample, suggest_color_name
+from .models import (
+    ActivationZone,
+    ColorSample,
+    DetectionSettings,
+    Profile,
+    TimingSettings,
+    TrackedObject,
+    clamp,
+)
+from .storage import (
+    PROFILE_FILENAME,
+    SessionLogger,
+    StorageError,
+    create_session_log_path,
+    load_profile,
+    profile_path,
+    save_profile,
+)
+from .timing import SessionState, SessionTimer, ZoneCrossingTracker, format_time
+
+DASH = "--:--.---"
+
+BG = "#edf1f6"
+PANEL_BG = "#ffffff"
+TEXT = "#1f2937"
+MUTED = "#64748b"
+ACCENT = "#1565c0"
+DANGER = "#c62828"
+CANVAS_BG = "#0b0f16"
+
+
+def _plural_pl(count: int, one: str, few: str, many: str) -> str:
+    """Dobiera polską formę rzeczownika do liczby (1 auto, 2 auta, 5 autek)."""
+    if count == 1:
+        return one
+    if count % 10 in (2, 3, 4) and count % 100 not in (12, 13, 14):
+        return few
+    return many
+
+
+def _display_color_hex(rgb: tuple[int, int, int]) -> str:
+    """Rozjaśnia kolor próbki, aby obrys był czytelny na ciemnym wideo."""
+    r, g, b = (int(clamp(c, 0, 255)) for c in rgb)
+    dominant = max(r, g, b)
+    if dominant <= 0:
+        return "#f8fafc"
+    scale = 235.0 / dominant
+    rr = int(min(255, r * scale * 0.85 + 255 * 0.15))
+    gg = int(min(255, g * scale * 0.85 + 255 * 0.15))
+    bb = int(min(255, b * scale * 0.85 + 255 * 0.15))
+    return f"#{rr:02x}{gg:02x}{bb:02x}"
+
+
+class CameraLapApp:
+    """Główna klasa aplikacji."""
+
+    def __init__(self, root: tk.Tk, output_dir: Path | str | None = None) -> None:
+        self.root = root
+        self.output_dir = Path(output_dir) if output_dir is not None else Path.cwd()
+        self.profile_path = profile_path(self.output_dir)
+
+        self._startup_warning: str | None = None
+        try:
+            loaded = load_profile(self.output_dir)
+        except StorageError as exc:
+            loaded = None
+            self._startup_warning = str(exc)
+        self.profile: Profile = loaded if loaded is not None else Profile()
+
+        self.tracker = ColorTracker()
+        self.zone_tracker = ZoneCrossingTracker()
+        self.timer = SessionTimer(
+            self.profile.objects,
+            min_lap_time=self.profile.timing.min_lap_time,
+        )
+
+        # Stan kamery i podglądu
+        self.camera: CameraStream | None = None
+        self._camera_index_connected: int | None = None
+        self._camera_snapshot = CameraSnapshot(None, 0, "stopped", "", 0.0, 0, 0)
+        self._last_camera_state = "stopped"
+        self._last_frame_seq = -1
+        self._display_frame = None
+        self._frozen_frame = None
+        self._frozen = False
+        self._view: tuple[int, int, int, int, int, int] | None = None
+        self._overlay_detections: list[Detection] = []
+        self._placeholder_state = (
+            "Brak obrazu z kamery",
+            "Wybierz kamerę i kliknij „Połącz”.",
+        )
+        self._photo: ImageTk.PhotoImage | None = None
+        self._canvas_size = (0, 0)
+        self._camera_info_text = ""
+
+        # Zaznaczanie na podglądzie
+        self._selection_mode: tuple | None = None  # ("zone",) lub ("sample", object_id)
+        self._drag_start_px: tuple[float, float] | None = None
+        self._drag_current_px: tuple[float, float] | None = None
+
+        # Skanowanie kamer
+        self._scan_token = 0
+        self._scan_in_progress = False
+        self._scan_result: dict | None = None
+
+        # Sesja i profil
+        self.logger: SessionLogger | None = None
+        self._last_log_path: Path | None = None
+        self._last_results_update = 0.0
+        self._profile_save_after_id: str | None = None
+        self._tick_after_id: str | None = None
+        self._scan_poll_after_id: str | None = None
+        self._startup_scan_after_id: str | None = None
+        self._startup_warning_after_id: str | None = None
+        self._profile_error_last: str | None = None
+        self._loading_controls = False
+        self._closing = False
+        self._suppress_crossings_once = False
+
+        self._scale_widgets: dict[str, tuple] = {}
+
+        self._configure_style_and_fonts()
+        self._build_ui()
+        self._populate_from_profile()
+
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.root.bind("<Escape>", self._on_escape)
+
+        if self._startup_warning:
+            warning = self._startup_warning
+            self._startup_warning_after_id = self.root.after(
+                200, lambda: self._show_startup_warning(warning)
+            )
+
+        self._startup_scan_after_id = self.root.after(
+            120, lambda: self._start_camera_scan(connect_after=True)
+        )
+        self._tick_after_id = self.root.after(20, self._tick)
+
+    # ------------------------------------------------------------------
+    # Wygląd i budowa interfejsu
+    # ------------------------------------------------------------------
+
+    def _configure_style_and_fonts(self) -> None:
+        self.root.title("Camera Lap - licznik okrążeń RC")
+        self.root.geometry("1280x740")
+        self.root.minsize(1060, 700)
+        self.root.configure(bg=BG)
+
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+
+        family = tkfont.nametofont("TkDefaultFont").cget("family")
+        self._font_normal = tkfont.Font(root=self.root, family=family, size=10)
+        self._font_bold = tkfont.Font(root=self.root, family=family, size=10, weight="bold")
+        self._font_h2 = tkfont.Font(root=self.root, family=family, size=12, weight="bold")
+        self._font_clock = tkfont.Font(root=self.root, family=family, size=14, weight="bold")
+        self._overlay_font = tkfont.Font(root=self.root, family=family, size=9, weight="bold")
+        self._overlay_badge_font = tkfont.Font(root=self.root, family=family, size=10, weight="bold")
+
+        style.configure("TFrame", background=BG)
+        style.configure("TLabel", background=BG, foreground=TEXT, font=self._font_normal)
+        style.configure("Muted.TLabel", background=BG, foreground=MUTED, font=self._font_normal)
+        style.configure("TLabelframe", background=BG, relief="solid", borderwidth=1)
+        style.configure(
+            "TLabelframe.Label",
+            background=BG,
+            foreground=TEXT,
+            font=self._font_bold,
+        )
+        style.configure("TButton", font=self._font_normal, padding=(8, 5))
+        style.configure(
+            "Accent.TButton",
+            font=self._font_bold,
+            padding=(10, 6),
+            background=ACCENT,
+            foreground="#ffffff",
+        )
+        style.map(
+            "Accent.TButton",
+            background=[("disabled", "#9db8d8"), ("active", "#0d47a1")],
+            foreground=[("disabled", "#eef4fb")],
+        )
+        style.configure(
+            "Danger.TButton",
+            font=self._font_bold,
+            padding=(10, 6),
+            background=DANGER,
+            foreground="#ffffff",
+        )
+        style.map(
+            "Danger.TButton",
+            background=[("disabled", "#e2b6b6"), ("active", "#8e1b1b")],
+            foreground=[("disabled", "#fff5f5")],
+        )
+        style.configure(
+            "TNotebook",
+            background=BG,
+            borderwidth=0,
+            tabmargins=(0, 2, 0, 0),
+        )
+        style.configure("TNotebook.Tab", font=self._font_normal, padding=(10, 6))
+        style.map(
+            "TNotebook.Tab",
+            background=[("selected", PANEL_BG), ("!selected", "#dbe2ec")],
+            foreground=[("selected", "#0f172a"), ("!selected", "#475569")],
+        )
+        style.configure(
+            "Treeview",
+            rowheight=26,
+            background=PANEL_BG,
+            fieldbackground=PANEL_BG,
+            foreground=TEXT,
+            font=self._font_normal,
+        )
+        style.configure(
+            "Treeview.Heading",
+            font=self._font_bold,
+            background="#e2e8f0",
+            foreground=TEXT,
+            padding=(4, 4),
+        )
+        style.map(
+            "Treeview",
+            background=[("selected", "#cfe3fb")],
+            foreground=[("selected", "#0f172a")],
+        )
+        style.configure("Horizontal.TScale", background=BG)
+
+    def _build_ui(self) -> None:
+        self.session_clock_var = tk.StringVar(value="Czas sesji: 00:00.000")
+        self.session_state_var = tk.StringVar(value="Stan: gotowa do startu")
+        self.status_var = tk.StringVar(value="Gotowe.")
+        self.camera_info_var = tk.StringVar(value="Kamera: nie podłączono")
+        self.zone_info_var = tk.StringVar(value="")
+        self.results_summary_var = tk.StringVar(value="")
+        self.file_info_var = tk.StringVar(value=f"Katalog: {self.output_dir}")
+
+        self.root.columnconfigure(0, weight=1)
+        self.root.rowconfigure(1, weight=1)
+
+        self._build_header()
+        self._build_main_area()
+        self._build_statusbar()
+
+    def _build_header(self) -> None:
+        header = ttk.Frame(self.root, padding=(10, 8, 10, 4))
+        header.grid(row=0, column=0, sticky="ew")
+        for col in range(7):
+            header.columnconfigure(col, weight=0)
+        header.columnconfigure(5, weight=1)
+
+        ttk.Label(header, text="Kamera:").grid(row=0, column=0, sticky="w", padx=(0, 4))
+
+        initial_indices = sorted(set(range(0, 4)) | {int(self.profile.camera_index)})
+        self.camera_var = tk.StringVar(value=f"Kamera {self.profile.camera_index}")
+        self.camera_combo = ttk.Combobox(
+            header,
+            textvariable=self.camera_var,
+            state="readonly",
+            width=12,
+            values=[f"Kamera {i}" for i in initial_indices],
+        )
+        self.camera_combo.grid(row=0, column=1, sticky="w")
+        self.camera_combo.bind("<<ComboboxSelected>>", self._on_camera_selected)
+
+        self.refresh_cameras_btn = ttk.Button(
+            header,
+            text="Odśwież",
+            command=self._refresh_cameras_clicked,
+        )
+        self.refresh_cameras_btn.grid(row=0, column=2, padx=(4, 0))
+
+        self.connect_btn = ttk.Button(header, text="Połącz", command=self._toggle_camera)
+        self.connect_btn.grid(row=0, column=3, padx=(4, 0))
+
+        self.freeze_btn = ttk.Button(header, text="Zamroź obraz", command=self._toggle_freeze)
+        self.freeze_btn.grid(row=0, column=4, padx=(4, 0))
+
+        ttk.Label(
+            header,
+            text=f"Profil: {PROFILE_FILENAME}",
+            style="Muted.TLabel",
+        ).grid(row=0, column=6, sticky="e")
+
+        session_bar = ttk.Frame(header)
+        session_bar.grid(row=1, column=0, columnspan=7, sticky="ew", pady=(8, 0))
+        session_bar.columnconfigure(3, weight=1)
+
+        self.start_btn = ttk.Button(
+            session_bar,
+            text="Start sesji",
+            style="Accent.TButton",
+            command=self._start_session,
+        )
+        self.start_btn.grid(row=0, column=0)
+
+        self.pause_btn = ttk.Button(
+            session_bar,
+            text="Pauza",
+            command=self._toggle_pause,
+        )
+        self.pause_btn.grid(row=0, column=1, padx=(6, 0))
+
+        self.stop_btn = ttk.Button(
+            session_bar,
+            text="Zakończ sesję",
+            style="Danger.TButton",
+            command=self._stop_session,
+        )
+        self.stop_btn.grid(row=0, column=2, padx=(6, 0))
+
+        self.clock_label = ttk.Label(
+            session_bar,
+            textvariable=self.session_clock_var,
+            font=self._font_clock,
+        )
+        self.clock_label.grid(row=0, column=4, sticky="e", padx=(10, 14))
+
+        self.state_label = ttk.Label(
+            session_bar,
+            textvariable=self.session_state_var,
+            font=self._font_bold,
+        )
+        self.state_label.grid(row=0, column=5, sticky="e")
+
+    def _build_main_area(self) -> None:
+        main = ttk.Frame(self.root, padding=(10, 6, 10, 6))
+        main.grid(row=1, column=0, sticky="nsew")
+        main.rowconfigure(0, weight=1)
+        main.columnconfigure(0, weight=1)
+        main.columnconfigure(1, weight=0, minsize=480)
+
+        left = ttk.Frame(main)
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        left.rowconfigure(0, weight=1)
+        left.columnconfigure(0, weight=1)
+
+        self.canvas = tk.Canvas(
+            left,
+            bg=CANVAS_BG,
+            highlightthickness=0,
+            bd=0,
+            width=760,
+            height=460,
+        )
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        self.canvas.bind("<Configure>", self._on_canvas_configure)
+        self.canvas.bind("<ButtonPress-1>", self._on_canvas_press)
+        self.canvas.bind("<B1-Motion>", self._on_canvas_drag)
+        self.canvas.bind("<ButtonRelease-1>", self._on_canvas_release)
+        self.canvas.bind("<Button-3>", self._on_canvas_right_click)
+
+        ttk.Label(
+            left,
+            textvariable=self.camera_info_var,
+            style="Muted.TLabel",
+        ).grid(row=1, column=0, sticky="w", pady=(5, 0))
+
+        right = ttk.Frame(main)
+        right.grid(row=0, column=1, sticky="nsew")
+        right.columnconfigure(0, weight=1)
+        right.rowconfigure(1, weight=1)
+
+        self._build_results_panel(right)
+
+        self.notebook = ttk.Notebook(right)
+        self.notebook.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
+
+        self.tab_objects = ttk.Frame(self.notebook, padding=10)
+        self.tab_zone = ttk.Frame(self.notebook, padding=10)
+        self.tab_settings = ttk.Frame(self.notebook, padding=10)
+        self.notebook.add(self.tab_objects, text="Autka i kolory")
+        self.notebook.add(self.tab_zone, text="Strefa start/meta")
+        self.notebook.add(self.tab_settings, text="Ustawienia")
+
+        self._build_objects_tab()
+        self._build_zone_tab()
+        self._build_settings_tab()
+
+    def _build_results_panel(self, parent: ttk.Frame) -> None:
+        results = ttk.LabelFrame(parent, text="Czasy i okrążenia", padding=(8, 6))
+        results.grid(row=0, column=0, sticky="ew")
+        results.columnconfigure(0, weight=1)
+
+        top_info = ttk.Frame(results)
+        top_info.grid(row=0, column=0, sticky="ew")
+        top_info.columnconfigure(0, weight=1)
+        ttk.Label(
+            top_info,
+            text="Aktualne czasy i liczba okrążeń",
+            style="Muted.TLabel",
+        ).grid(row=0, column=0, sticky="w")
+        ttk.Label(
+            top_info,
+            textvariable=self.results_summary_var,
+            style="Muted.TLabel",
+        ).grid(row=0, column=1, sticky="e")
+
+        tree_frame = ttk.Frame(results)
+        tree_frame.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        tree_frame.columnconfigure(0, weight=1)
+
+        columns = ("car", "laps", "last", "best", "current", "total")
+        self.results_tree = ttk.Treeview(
+            tree_frame,
+            columns=columns,
+            show="headings",
+            height=5,
+            selectmode="none",
+        )
+        headings = (
+            ("car", "Auto", 94, "w", True),
+            ("laps", "Okr.", 36, "center", False),
+            ("last", "Ostatnie", 68, "center", False),
+            ("best", "Najlepsze", 72, "center", False),
+            ("current", "Aktualne", 72, "center", False),
+            ("total", "Łącznie", 72, "center", False),
+        )
+        for key, text, width, anchor, stretch in headings:
+            self.results_tree.heading(key, text=text, anchor=anchor)
+            self.results_tree.column(
+                key,
+                width=width,
+                minwidth=width if not stretch else 60,
+                anchor=anchor,
+                stretch=stretch,
+            )
+        self.results_tree.tag_configure("even", background="#ffffff")
+        self.results_tree.tag_configure("odd", background="#f8fafc")
+
+        scroll = ttk.Scrollbar(tree_frame, orient="vertical", command=self.results_tree.yview)
+        self.results_tree.configure(yscrollcommand=scroll.set)
+        self.results_tree.grid(row=0, column=0, sticky="ew")
+        scroll.grid(row=0, column=1, sticky="ns")
+
+    def _build_objects_tab(self) -> None:
+        tab = self.tab_objects
+        tab.columnconfigure(0, weight=1)
+        tab.rowconfigure(1, weight=1)
+
+        ttk.Label(
+            tab,
+            text=(
+                "Dodaj autko, a potem zaznacz myszką prostokąt wokół jego kolorowej "
+                "naklejki na podglądzie. Jedno autko może mieć kilka kolorów."
+            ),
+            style="Muted.TLabel",
+            wraplength=440,
+            justify="left",
+        ).grid(row=0, column=0, sticky="ew", pady=(0, 6))
+
+        tree_wrap = ttk.Frame(tab)
+        tree_wrap.grid(row=1, column=0, sticky="nsew")
+        tree_wrap.columnconfigure(0, weight=1)
+        tree_wrap.rowconfigure(0, weight=1)
+
+        self.objects_tree = ttk.Treeview(
+            tree_wrap,
+            columns=("details",),
+            show="tree headings",
+            height=4,
+            selectmode="browse",
+        )
+        self.objects_tree.heading("#0", text="Autko / kolor", anchor="w")
+        self.objects_tree.heading("details", text="Szczegóły", anchor="w")
+        self.objects_tree.column("#0", width=155, minwidth=110, stretch=False)
+        self.objects_tree.column("details", width=250, minwidth=150, stretch=True)
+        self.objects_tree.tag_configure("car", font=self._font_bold)
+        self.objects_tree.tag_configure("sample", foreground="#475569")
+        self.objects_tree.bind("<<TreeviewSelect>>", self._on_object_selection_changed)
+
+        obj_scroll = ttk.Scrollbar(
+            tree_wrap,
+            orient="vertical",
+            command=self.objects_tree.yview,
+        )
+        self.objects_tree.configure(yscrollcommand=obj_scroll.set)
+        self.objects_tree.grid(row=0, column=0, sticky="nsew")
+        obj_scroll.grid(row=0, column=1, sticky="ns")
+
+        buttons1 = ttk.Frame(tab)
+        buttons1.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        buttons1.columnconfigure(0, weight=1)
+        buttons1.columnconfigure(1, weight=1)
+
+        self.add_object_btn = ttk.Button(
+            buttons1,
+            text="Dodaj auto",
+            command=self._add_object,
+        )
+        self.add_object_btn.grid(row=0, column=0, sticky="ew", padx=(0, 3))
+
+        self.add_color_btn = ttk.Button(
+            buttons1,
+            text="Dodaj kolor",
+            command=self._add_color,
+        )
+        self.add_color_btn.grid(row=0, column=1, sticky="ew", padx=(3, 0))
+
+        buttons2 = ttk.Frame(tab)
+        buttons2.grid(row=3, column=0, sticky="ew", pady=(6, 0))
+        buttons2.columnconfigure(0, weight=1)
+        buttons2.columnconfigure(1, weight=1)
+
+        self.rename_object_btn = ttk.Button(
+            buttons2,
+            text="Zmień nazwę",
+            command=self._rename_selected,
+        )
+        self.rename_object_btn.grid(row=0, column=0, sticky="ew", padx=(0, 3))
+
+        self.remove_object_btn = ttk.Button(
+            buttons2,
+            text="Usuń zaznaczone",
+            command=self._remove_selected,
+        )
+        self.remove_object_btn.grid(row=0, column=1, sticky="ew", padx=(3, 0))
+
+        ttk.Label(
+            tab,
+            text=(
+                "Wskazówka: podczas zaznaczania obraz zostanie automatycznie zatrzymany. "
+                "Kliknij ponownie „Dodaj kolor”, aby dodać kolejną naklejkę temu samemu autku. "
+                "Esc lub prawy przycisk myszy anuluje zaznaczanie."
+            ),
+            style="Muted.TLabel",
+            wraplength=440,
+            justify="left",
+        ).grid(row=4, column=0, sticky="ew", pady=(8, 0))
+
+    def _build_zone_tab(self) -> None:
+        tab = self.tab_zone
+        tab.columnconfigure(0, weight=1)
+
+        ttk.Label(
+            tab,
+            text=(
+                "Obszar aktywacji to prostokąt wzdłuż linii start/meta. Okrążenie "
+                "zostanie zaliczone, gdy autko wjedzie w ten obszar po wcześniejszym "
+                "opuszczeniu go."
+            ),
+            style="Muted.TLabel",
+            wraplength=440,
+            justify="left",
+        ).grid(row=0, column=0, sticky="ew")
+
+        buttons = ttk.Frame(tab)
+        buttons.grid(row=1, column=0, sticky="ew", pady=(12, 0))
+        buttons.columnconfigure(0, weight=1)
+        buttons.columnconfigure(1, weight=1)
+
+        self.zone_select_btn = ttk.Button(
+            buttons,
+            text="Zaznacz strefę",
+            command=self._start_zone_selection,
+        )
+        self.zone_select_btn.grid(row=0, column=0, sticky="ew", padx=(0, 3))
+
+        self.zone_remove_btn = ttk.Button(
+            buttons,
+            text="Usuń strefę",
+            command=self._remove_zone,
+        )
+        self.zone_remove_btn.grid(row=0, column=1, sticky="ew", padx=(3, 0))
+
+        ttk.Label(
+            tab,
+            textvariable=self.zone_info_var,
+            font=self._font_bold,
+            wraplength=440,
+            justify="left",
+        ).grid(row=2, column=0, sticky="ew", pady=(14, 0))
+
+        ttk.Label(
+            tab,
+            text=(
+                "Jak zaznaczyć: kliknij „Zaznacz strefę”, a następnie przeciągnij "
+                "myszką prostokąt na podglądzie. Obraz zatrzyma się automatycznie. "
+                "Po zaznaczeniu kliknij „Wznów obraz” (możesz też od razu rozpocząć sesję)."
+            ),
+            style="Muted.TLabel",
+            wraplength=440,
+            justify="left",
+        ).grid(row=3, column=0, sticky="ew", pady=(12, 0))
+
+        ttk.Label(
+            tab,
+            text=(
+                "Minimalny czas między okrążeniami oraz czułość wykrywania kolorów "
+                "znajdziesz w zakładce „Ustawienia”."
+            ),
+            style="Muted.TLabel",
+            wraplength=440,
+            justify="left",
+        ).grid(row=4, column=0, sticky="ew", pady=(8, 0))
+
+    def _build_settings_tab(self) -> None:
+        tab = self.tab_settings
+        tab.columnconfigure(0, weight=1)
+
+        sliders = ttk.Frame(tab)
+        sliders.grid(row=0, column=0, sticky="ew")
+        sliders.columnconfigure(0, weight=1)
+
+        row = 0
+        row = self._make_scale(
+            sliders,
+            row,
+            "hue_tolerance",
+            "Tolerancja odcienia (HSV, 2-40)",
+            2,
+            40,
+            1,
+            lambda v: f"{v:.0f}",
+        )
+        row = self._make_scale(
+            sliders,
+            row,
+            "sv_margin",
+            "Margines nasycenia i jasności S/V (0-100)",
+            0,
+            100,
+            5,
+            lambda v: f"{v:.0f}",
+        )
+        row = self._make_scale(
+            sliders,
+            row,
+            "min_area_pct",
+            "Minimalna powierzchnia plamki (0.005-1 %)",
+            0.005,
+            1.0,
+            0.005,
+            lambda v: f"{v:.3f} %",
+        )
+        row = self._make_scale(
+            sliders,
+            row,
+            "max_area_pct",
+            "Maksymalna powierzchnia plamki (2-90 %)",
+            2.0,
+            90.0,
+            1.0,
+            lambda v: f"{v:.0f} %",
+        )
+        row = self._make_scale(
+            sliders,
+            row,
+            "min_lap_time",
+            "Minimalny czas między okrążeniami (0-20 s)",
+            0.0,
+            20.0,
+            0.1,
+            lambda v: f"{v:.1f} s",
+        )
+
+        self.reset_settings_btn = ttk.Button(
+            tab,
+            text="Przywróć domyślne",
+            command=self._reset_settings,
+        )
+        self.reset_settings_btn.grid(row=1, column=0, sticky="w", pady=(4, 0))
+
+        ttk.Label(
+            tab,
+            text="Zmiany działają od razu na podglądzie, także na zatrzymanej klatce.",
+            style="Muted.TLabel",
+            wraplength=440,
+            justify="left",
+        ).grid(row=2, column=0, sticky="ew", pady=(3, 0))
+
+    def _make_scale(
+        self,
+        parent: ttk.Frame,
+        row: int,
+        key: str,
+        title: str,
+        low: float,
+        high: float,
+        step: float,
+        fmt,
+    ) -> int:
+        ttk.Label(parent, text=title).grid(row=row, column=0, sticky="w")
+        scale = ttk.Scale(parent, from_=low, to=high, orient="horizontal")
+        scale.grid(row=row + 1, column=0, sticky="ew")
+        value_var = tk.StringVar(value=fmt(low))
+        ttk.Label(parent, textvariable=value_var, width=10, anchor="e").grid(
+            row=row + 1,
+            column=1,
+            sticky="e",
+            padx=(8, 0),
+        )
+
+        def on_change(raw_value: str) -> None:
+            if self._loading_controls:
+                return
+            try:
+                raw = float(raw_value)
+            except (TypeError, ValueError):
+                return
+            snapped = low + round((raw - low) / step) * step
+            snapped = round(min(high, max(low, snapped)), 6)
+            self._apply_setting(key, snapped)
+            value_var.set(fmt(snapped))
+            self._schedule_profile_save()
+            if self._frozen:
+                self._redetect_frozen()
+
+        scale.configure(command=on_change)
+        self._scale_widgets[key] = (scale, value_var, fmt, low, high, step)
+        return row + 2
+
+    def _build_statusbar(self) -> None:
+        status = ttk.Frame(self.root, padding=(10, 0, 10, 8))
+        status.grid(row=2, column=0, sticky="ew")
+        status.columnconfigure(0, weight=1)
+
+        self.status_label = ttk.Label(
+            status,
+            textvariable=self.status_var,
+            foreground=TEXT,
+            anchor="w",
+        )
+        self.status_label.grid(row=0, column=0, sticky="ew")
+
+        self.mode_cancel_btn = ttk.Button(
+            status,
+            text="Anuluj zaznaczanie (Esc)",
+            command=self._cancel_selection,
+        )
+        self.mode_cancel_btn.grid(row=0, column=1, sticky="e", padx=(8, 0))
+        self.mode_cancel_btn.grid_remove()
+
+        ttk.Label(
+            status,
+            textvariable=self.file_info_var,
+            style="Muted.TLabel",
+        ).grid(row=0, column=2, sticky="e", padx=(12, 0))
+
+    # ------------------------------------------------------------------
+    # Synchronizacja interfejsu z profilem
+    # ------------------------------------------------------------------
+
+    def _populate_from_profile(self) -> None:
+        self._sync_scales_from_profile()
+        self.timer.min_lap_time = self.profile.timing.min_lap_time
+        self.timer.set_objects(self.profile.objects)
+        self._refresh_objects_tree()
+        self._rebuild_results_tree()
+        self._update_zone_info()
+        self._update_session_labels()
+        self._update_action_states()
+        self._draw_placeholder(*self._placeholder_state)
+
+    def _show_startup_warning(self, message: str) -> None:
+        self._startup_warning_after_id = None
+        if self._closing:
+            return
+        messagebox.showwarning(
+            "Profil sesji",
+            (
+                "Nie udało się wczytać zapisanego profilu. Aplikacja startuje "
+                "z pustym profilem.\n\n" + message
+            ),
+            parent=self.root,
+        )
+
+    def _sync_scales_from_profile(self) -> None:
+        values = {
+            "hue_tolerance": self.profile.detection.hue_tolerance,
+            "sv_margin": self.profile.detection.sv_margin,
+            "min_area_pct": self.profile.detection.min_area_pct,
+            "max_area_pct": self.profile.detection.max_area_pct,
+            "min_lap_time": self.profile.timing.min_lap_time,
+        }
+        self._loading_controls = True
+        try:
+            for key, value in values.items():
+                scale, value_var, fmt, low, high, _step = self._scale_widgets[key]
+                clamped = min(high, max(low, float(value)))
+                scale.set(clamped)
+                value_var.set(fmt(clamped))
+        finally:
+            self._loading_controls = False
+
+    def _apply_setting(self, key: str, value: float) -> None:
+        detection: DetectionSettings = self.profile.detection
+        timing: TimingSettings = self.profile.timing
+
+        if key == "hue_tolerance":
+            detection.hue_tolerance = int(round(value))
+        elif key == "sv_margin":
+            detection.sv_margin = int(round(value))
+        elif key == "min_area_pct":
+            detection.min_area_pct = round(float(value), 3)
+        elif key == "max_area_pct":
+            detection.max_area_pct = round(float(value), 1)
+        elif key == "min_lap_time":
+            timing.min_lap_time = round(float(value), 1)
+            self.timer.min_lap_time = timing.min_lap_time
+
+    def _reset_settings(self) -> None:
+        if self.timer.is_active or self._selection_mode is not None:
+            return
+        self.profile.detection = DetectionSettings()
+        self.profile.timing = TimingSettings()
+        self.timer.min_lap_time = self.profile.timing.min_lap_time
+        self._sync_scales_from_profile()
+        self._schedule_profile_save()
+        if self._frozen:
+            self._redetect_frozen()
+        self.set_status("Przywrócono domyślne ustawienia wykrywania i pomiaru.", "info")
+
+    # ------------------------------------------------------------------
+    # Skanowanie i obsługa kamery
+    # ------------------------------------------------------------------
+
+    def _camera_index_from_ui(self) -> int:
+        text = self.camera_var.get().strip()
+        digits = "".join(ch for ch in text if ch.isdigit())
+        if digits:
+            return int(digits)
+        return int(self.profile.camera_index)
+
+    def _set_camera_combo_value(self, index: int) -> None:
+        index = int(index)
+        values = list(self.camera_combo["values"] or ())
+        label = f"Kamera {index}"
+        if label not in values:
+            pairs = []
+            for value in values:
+                digits = "".join(ch for ch in str(value) if ch.isdigit())
+                pairs.append((int(digits) if digits else 0, str(value)))
+            pairs.append((index, label))
+            pairs.sort(key=lambda item: item[0])
+            values = [text for _, text in pairs]
+            self.camera_combo["values"] = values
+        self.camera_var.set(label)
+
+    def _refresh_cameras_clicked(self) -> None:
+        if self.timer.state == SessionState.RUNNING or self._selection_mode is not None:
+            return
+        self._start_camera_scan(connect_after=False)
+
+    def _start_camera_scan(self, connect_after: bool) -> None:
+        if self._closing or self._scan_in_progress:
+            return
+        self._startup_scan_after_id = None
+        self._scan_in_progress = True
+        self._scan_result = None
+        self._scan_token += 1
+        token = self._scan_token
+        active = self._camera_index_connected if self.camera is not None else None
+
+        def worker() -> None:
+            try:
+                found = enumerate_cameras(active_index=active)
+            except Exception:
+                found = []
+            self._scan_result = {
+                "token": token,
+                "found": found,
+                "active": active,
+                "connect_after": connect_after,
+            }
+
+        threading.Thread(target=worker, name="CameraScan", daemon=True).start()
+        if connect_after:
+            self.set_status("Szukanie dostępnych kamer...", "info")
+        self._update_action_states()
+        self._scan_poll_after_id = self.root.after(80, self._poll_camera_scan)
+
+    def _poll_camera_scan(self) -> None:
+        if self._closing:
+            return
+        result = self._scan_result
+        if result is None:
+            self._scan_poll_after_id = self.root.after(80, self._poll_camera_scan)
+            return
+        self._scan_poll_after_id = None
+        self._scan_result = None
+        self._scan_in_progress = False
+        if result.get("token") != self._scan_token:
+            return
+        self._apply_camera_scan(result)
+
+    def _apply_camera_scan(self, result: dict) -> None:
+        found = list(result.get("found") or [])
+        active = result.get("active")
+        connect_after = bool(result.get("connect_after"))
+        current_active = self._camera_index_connected if self.camera is not None else None
+        saved = int(self.profile.camera_index)
+
+        indices = set(found)
+        if active is not None:
+            indices.add(int(active))
+        if current_active is not None:
+            indices.add(int(current_active))
+        if not indices:
+            indices.update({0, 1, 2, 3})
+            if connect_after:
+                indices.add(saved)
+
+        if current_active is not None:
+            target = int(current_active)
+        elif connect_after:
+            if saved in found:
+                target = saved
+            elif found:
+                target = int(found[0])
+            elif saved in indices:
+                target = saved
+            else:
+                target = min(indices)
+        else:
+            wanted = self._camera_index_from_ui()
+            target = wanted if wanted in indices else min(indices)
+
+        self.camera_combo["values"] = [f"Kamera {i}" for i in sorted(indices)]
+        self.camera_var.set(f"Kamera {target}")
+        self._update_action_states()
+
+        if connect_after and self.camera is None and not self.timer.is_active:
+            self._connect_camera(target)
+        elif not found and self.camera is None:
+            self.set_status(
+                "Nie wykryto żadnej kamery. Wybierz indeks z listy i kliknij „Połącz”.",
+                "warn",
+            )
+
+    def _on_camera_selected(self, _event=None) -> None:
+        if self.timer.state == SessionState.RUNNING or self._selection_mode is not None:
+            return
+        index = self._camera_index_from_ui()
+        if self.camera is not None and index == self._camera_index_connected:
+            return
+        self._connect_camera(index)
+
+    def _toggle_camera(self) -> None:
+        if self.timer.state == SessionState.RUNNING or self._selection_mode is not None:
+            return
+        if self.camera is not None:
+            self._disconnect_camera("Kamera rozłączona.")
+        else:
+            self._connect_camera(self._camera_index_from_ui())
+
+    def _connect_camera(self, index: int | None = None) -> None:
+        if self.timer.state == SessionState.RUNNING:
+            return
+        if index is None:
+            index = self._camera_index_from_ui()
+        index = max(0, int(index))
+
+        if self._selection_mode is not None:
+            self._clear_selection_mode()
+        self._stop_camera_worker()
+        self._frozen = False
+        self._frozen_frame = None
+        self._display_frame = None
+        self._overlay_detections = []
+        self._view = None
+        self._last_frame_seq = -1
+        self._last_camera_state = "connecting"
+
+        self.profile.camera_index = index
+        self._set_camera_combo_value(index)
+        self._schedule_profile_save()
+
+        stream = CameraStream(index)
+        self.camera = stream
+        self._camera_index_connected = index
+        self._camera_snapshot = CameraSnapshot(None, 0, "connecting", "", 0.0, 0, 0)
+        stream.start()
+
+        self._draw_placeholder("Łączenie z kamerą...", "Oczekiwanie na obraz z kamery.")
+        self.camera_info_var.set(f"Kamera {index}: łączenie...")
+        self._camera_info_text = ""
+        self.set_status(f"Łączenie z kamerą {index}...", "info")
+        self._update_action_states()
+
+    def _stop_camera_worker(self) -> None:
+        stream = self.camera
+        self.camera = None
+        self._camera_index_connected = None
+        if stream is not None:
+            stream.stop()
+
+    def _disconnect_camera(self, message: str) -> None:
+        keep_frozen = self._frozen and self._frozen_frame is not None
+        self._stop_camera_worker()
+        self._last_frame_seq = -1
+        self._camera_snapshot = CameraSnapshot(None, 0, "stopped", "", 0.0, 0, 0)
+        self._last_camera_state = "stopped"
+        if not keep_frozen:
+            self._display_frame = None
+            self._overlay_detections = []
+            self._view = None
+            self._draw_placeholder("Kamera rozłączona", "Kliknij „Połącz”, aby wznowić podgląd.")
+        self.set_status(message, "info")
+        self._update_action_states()
+        self._draw_overlays_if_possible()
+
+    def _handle_camera_error(self, message: str) -> None:
+        keep_frozen = self._frozen and self._frozen_frame is not None
+        self._stop_camera_worker()
+        self._last_frame_seq = -1
+        self._camera_snapshot = CameraSnapshot(None, 0, "stopped", "", 0.0, 0, 0)
+        self._last_camera_state = "stopped"
+
+        auto_paused = False
+        if self.timer.state == SessionState.RUNNING:
+            self.timer.pause()
+            auto_paused = True
+            if self.logger is not None:
+                self.logger.log_note(
+                    datetime.now(),
+                    self.timer.elapsed(),
+                    "AUTO-PAUZA - utrata obrazu z kamery",
+                )
+
+        if not keep_frozen:
+            self._display_frame = None
+            self._overlay_detections = []
+            self._view = None
+            self._draw_placeholder("Brak obrazu z kamery", message)
+
+        if auto_paused:
+            self.set_status(f"{message} Sesja została automatycznie wstrzymana.", "error")
+        elif keep_frozen:
+            self.set_status(
+                f"{message} Pracujesz na zatrzymanym obrazie - kliknij „Wznów obraz”, aby wrócić do podglądu.",
+                "error",
+            )
+        else:
+            self.set_status(message, "error")
+
+        self._update_session_labels()
+        self._update_action_states()
+        self._refresh_results_table(force=True)
+        self._draw_overlays_if_possible()
+
+    def _process_camera(self) -> None:
+        stream = self.camera
+        if stream is None:
+            return
+        snap = stream.snapshot()
+        self._camera_snapshot = snap
+
+        if snap.state == "error":
+            self._handle_camera_error(snap.error or "Wystąpił błąd kamery.")
+            return
+
+        if snap.state == "connecting":
+            if self._last_camera_state != "connecting":
+                self._last_camera_state = "connecting"
+                self.camera_info_var.set(
+                    f"Kamera {self._camera_index_connected}: łączenie..."
+                )
+            return
+
+        if snap.state != "live":
+            return
+
+        if self._last_camera_state != "live":
+            self._last_camera_state = "live"
+            if not self._frozen:
+                if self.timer.state == SessionState.PAUSED:
+                    self.set_status(
+                        f"Kamera {self._camera_index_connected} podłączona. "
+                        "Kliknij „Wznów”, aby kontynuować sesję.",
+                        "ok",
+                    )
+                elif self.timer.state != SessionState.RUNNING:
+                    self.set_status(
+                        f"Kamera {self._camera_index_connected} podłączona "
+                        f"({snap.width}x{snap.height}).",
+                        "ok",
+                    )
+
+        if snap.seq != self._last_frame_seq:
+            self._last_frame_seq = snap.seq
+            if self._frozen or snap.frame is None:
+                return
+            self._handle_live_frame(snap.frame)
+
+    # ------------------------------------------------------------------
+    # Przetwarzanie klatek, wykrywanie i rysowanie
+    # ------------------------------------------------------------------
+
+    def _handle_live_frame(self, frame) -> None:
+        self._display_frame = frame
+        self._overlay_detections = self.tracker.detect(
+            frame,
+            self.profile.objects,
+            self.profile.detection,
+        )
+
+        entries: list[str] = []
+        zone = self.profile.zone
+        if zone is not None:
+            height, width = frame.shape[:2]
+            positions = {
+                det.object_id: (det.center[0] / float(width), det.center[1] / float(height))
+                for det in self._overlay_detections
+            }
+            entries = self.zone_tracker.update(positions, zone)
+
+        if self.timer.state == SessionState.RUNNING:
+            if self._suppress_crossings_once:
+                entries = []
+                self._suppress_crossings_once = False
+            for object_id in entries:
+                record = self.timer.register_crossing(object_id)
+                if record is None:
+                    continue
+                obj = self.profile.get_object(object_id)
+                car_name = obj.name if obj is not None else object_id
+                if self.logger is not None:
+                    self.logger.log_lap(record, car_name)
+                self.set_status(
+                    f"{car_name}: okrążenie {record.number} - "
+                    f"czas {format_time(record.lap_time)}",
+                    "ok",
+                )
+                self._refresh_results_table(force=True)
+
+        self._render_display()
+
+    def _render_display(self) -> None:
+        if self._closing:
+            return
+        frame = self._display_frame
+        if frame is None or frame.size == 0:
+            if self._selection_mode is None:
+                self._draw_placeholder(*self._placeholder_state)
+            return
+
+        canvas_w = self.canvas.winfo_width()
+        canvas_h = self.canvas.winfo_height()
+        if canvas_w < 20 or canvas_h < 20:
+            return
+
+        frame_h, frame_w = frame.shape[:2]
+        scale = min(canvas_w / float(frame_w), canvas_h / float(frame_h))
+        draw_w = max(1, min(canvas_w, int(round(frame_w * scale))))
+        draw_h = max(1, min(canvas_h, int(round(frame_h * scale))))
+        x0 = (canvas_w - draw_w) // 2
+        y0 = (canvas_h - draw_h) // 2
+
+        interpolation = cv2.INTER_AREA if scale < 0.99 else cv2.INTER_LINEAR
+        resized = cv2.resize(frame, (draw_w, draw_h), interpolation=interpolation)
+        rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
+        photo = ImageTk.PhotoImage(Image.fromarray(rgb))
+
+        self.canvas.delete("all")
+        self.canvas.create_image(x0, y0, anchor="nw", image=photo, tags=("video",))
+        self._photo = photo
+        self._view = (x0, y0, draw_w, draw_h, frame_w, frame_h)
+        self._draw_overlays()
+
+    def _draw_placeholder(self, title: str, subtitle: str | None = None) -> None:
+        self._placeholder_state = (title, subtitle)
+        self._photo = None
+        self._view = None
+        self.canvas.delete("all")
+        canvas_w = self.canvas.winfo_width()
+        canvas_h = self.canvas.winfo_height()
+        if canvas_w < 20 or canvas_h < 20:
+            return
+        self.canvas.create_text(
+            canvas_w / 2,
+            canvas_h / 2 - 10,
+            text=title,
+            anchor="s",
+            fill="#e2e8f0",
+            font=self._font_h2,
+            justify="center",
+            width=max(240, canvas_w - 60),
+        )
+        if subtitle:
+            self.canvas.create_text(
+                canvas_w / 2,
+                canvas_h / 2 + 10,
+                text=subtitle,
+                anchor="n",
+                fill="#94a3b8",
+                font=self._font_normal,
+                justify="center",
+                width=max(220, canvas_w - 80),
+            )
+
+    def _norm_to_canvas(self, nx: float, ny: float) -> tuple[float, float]:
+        assert self._view is not None
+        x0, y0, draw_w, draw_h, _, _ = self._view
+        return x0 + nx * draw_w, y0 + ny * draw_h
+
+    def _px_to_canvas(self, px: float, py: float) -> tuple[float, float]:
+        assert self._view is not None
+        x0, y0, draw_w, draw_h, frame_w, frame_h = self._view
+        return (
+            x0 + (px / float(frame_w)) * draw_w,
+            y0 + (py / float(frame_h)) * draw_h,
+        )
+
+    def _draw_label(
+        self,
+        x: float,
+        y: float,
+        text: str,
+        fg: str,
+        bg: str,
+        outline: str,
+        font: tkfont.Font,
+    ) -> float:
+        """Rysuje etykietę na canvasie i zwraca jej szerokość."""
+        width = font.measure(text) + 12
+        height = font.metrics("linespace") + 4
+        x = float(x)
+        y = float(y)
+        if self._view is not None:
+            x0, y0, draw_w, _, _, _ = self._view
+            x = min(max(x, x0 + 2), max(x0 + 2, x0 + draw_w - width - 2))
+            y = max(y, y0 + 2)
+        self.canvas.create_rectangle(
+            x,
+            y,
+            x + width,
+            y + height,
+            fill=bg,
+            outline=outline,
+            width=1,
+            tags=("overlay",),
+        )
+        self.canvas.create_text(
+            x + 6,
+            y + 2,
+            anchor="nw",
+            text=text,
+            fill=fg,
+            font=font,
+            tags=("overlay",),
+        )
+        return width
+
+    def _draw_overlays(self) -> None:
+        if self._view is None:
+            return
+        self.canvas.delete("overlay")
+        x0, y0, draw_w, draw_h, _frame_w, _frame_h = self._view
+
+        # 1. Obszar aktywacji
+        if self.profile.zone is not None:
+            zone = self.profile.zone.normalized()
+            zx1, zy1 = self._norm_to_canvas(zone.x1, zone.y1)
+            zx2, zy2 = self._norm_to_canvas(zone.x2, zone.y2)
+            self.canvas.create_rectangle(
+                zx1,
+                zy1,
+                zx2,
+                zy2,
+                outline="#22d3ee",
+                width=2,
+                dash=(7, 4),
+                fill="#22d3ee",
+                stipple="gray12",
+                tags=("overlay", "zone"),
+            )
+            label = "START / META"
+            label_height = self._overlay_font.metrics("linespace") + 4
+            label_y = zy1 - label_height - 3
+            if label_y < y0 + 2:
+                label_y = min(zy1 + 3, zy2 - label_height - 2)
+            self._draw_label(
+                zx1,
+                label_y,
+                label,
+                "#a5f3fc",
+                "#0b1f29",
+                "#22d3ee",
+                self._overlay_font,
+            )
+
+        # 2. Wykryte autka
+        for det in self._overlay_detections:
+            bx, by, bw, bh = det.bbox
+            cx1, cy1 = self._px_to_canvas(bx, by)
+            cx2, cy2 = self._px_to_canvas(bx + bw, by + bh)
+            color_hex = _display_color_hex(det.rgb)
+            self.canvas.create_rectangle(
+                cx1,
+                cy1,
+                cx2,
+                cy2,
+                outline=color_hex,
+                width=2,
+                tags=("overlay", "detection"),
+            )
+            center_x, center_y = self._px_to_canvas(det.center[0], det.center[1])
+            self.canvas.create_oval(
+                center_x - 3,
+                center_y - 3,
+                center_x + 3,
+                center_y + 3,
+                fill=color_hex,
+                outline="#0b0f16",
+                tags=("overlay", "detection"),
+            )
+            label_height = self._overlay_font.metrics("linespace") + 4
+            label_y = cy1 - label_height - 3
+            if label_y < y0 + 2:
+                label_y = min(cy1 + 3, max(y0 + 2, cy2 - label_height - 3))
+            self._draw_label(
+                cx1,
+                label_y,
+                det.name,
+                "#f8fafc",
+                "#0f172a",
+                color_hex,
+                self._overlay_font,
+            )
+
+        # 3. Odznaka zatrzymanego obrazu
+        if self._frozen:
+            self._draw_label(
+                x0 + 8,
+                y0 + 8,
+                "OBRAZ ZATRZYMANY",
+                "#fef9c3",
+                "#713f12",
+                "#facc15",
+                self._overlay_badge_font,
+            )
+
+        # 4. Baner aktywnego zaznaczania
+        if self._selection_mode is not None:
+            if self._selection_mode[0] == "zone":
+                banner = "Zaznacz strefę start/meta: przeciągnij prostokąt (Esc = anuluj)"
+            else:
+                obj = self.profile.get_object(self._selection_mode[1])
+                obj_name = obj.name if obj is not None else "autko"
+                banner = f"Zaznacz naklekkę autka „{obj_name}” (Esc = anuluj)"
+            banner_font = self._overlay_badge_font
+            banner_width = banner_font.measure(banner) + 18
+            banner_height = banner_font.metrics("linespace") + 8
+            banner_x = x0 + max(4, (draw_w - banner_width) // 2)
+            banner_y = y0 + 8 + (32 if self._frozen else 0)
+            self.canvas.create_rectangle(
+                banner_x,
+                banner_y,
+                banner_x + banner_width,
+                banner_y + banner_height,
+                fill="#78350f",
+                outline="#fbbf24",
+                width=1,
+                tags=("overlay", "banner"),
+            )
+            self.canvas.create_text(
+                banner_x + 9,
+                banner_y + 4,
+                anchor="nw",
+                text=banner,
+                fill="#fef3c7",
+                font=banner_font,
+                tags=("overlay", "banner"),
+            )
+
+        # 5. Prostokąt aktualnie przeciągany myszką
+        if (
+            self._selection_mode is not None
+            and self._drag_start_px is not None
+            and self._drag_current_px is not None
+        ):
+            sx, sy = self._px_to_canvas(*self._drag_start_px)
+            ex, ey = self._px_to_canvas(*self._drag_current_px)
+            self.canvas.create_rectangle(
+                sx,
+                sy,
+                ex,
+                ey,
+                outline="#fbbf24",
+                width=2,
+                dash=(4, 2),
+                fill="#fbbf24",
+                stipple="gray25",
+                tags=("overlay", "drag"),
+            )
+
+    def _draw_overlays_if_possible(self) -> None:
+        if self._view is not None:
+            self._draw_overlays()
+
+    def _on_canvas_configure(self, event) -> None:
+        size = (int(event.width), int(event.height))
+        if size == self._canvas_size:
+            return
+        self._canvas_size = size
+        if self._closing:
+            return
+        if self._display_frame is not None:
+            self._render_display()
+        else:
+            self._draw_placeholder(*self._placeholder_state)
+
+    def _update_camera_info(self) -> None:
+        if self.camera is None:
+            text = "Kamera: nie podłączono"
+        else:
+            snap = self._camera_snapshot
+            idx = self._camera_index_connected
+            if snap.state == "live":
+                fps_text = f"{snap.fps:.1f} FPS" if snap.fps > 0 else "-- FPS"
+                text = f"Kamera {idx}  |  {snap.width}x{snap.height}  |  {fps_text}"
+            elif snap.state == "connecting":
+                text = f"Kamera {idx}: łączenie..."
+            else:
+                text = f"Kamera {idx}: brak obrazu"
+        if self._frozen:
+            text += "  |  OBRAZ ZATRZYMANY"
+        if text != self._camera_info_text:
+            self._camera_info_text = text
+            self.camera_info_var.set(text)
+
+    # ------------------------------------------------------------------
+    # Zaznaczanie na podglądzie
+    # ------------------------------------------------------------------
+
+    def _has_camera_image(self) -> bool:
+        return self._display_frame is not None
+
+    def _set_frozen(self, frozen: bool) -> None:
+        if frozen:
+            if self._display_frame is None:
+                return
+            self._frozen_frame = self._display_frame.copy()
+            self._frozen = True
+        else:
+            self._frozen = False
+            self._frozen_frame = None
+            snap = self._camera_snapshot
+            camera_live = (
+                self.camera is not None
+                and snap.state == "live"
+                and snap.frame is not None
+            )
+            if not camera_live:
+                self._display_frame = None
+                self._overlay_detections = []
+                self._view = None
+                self._draw_placeholder(
+                    "Brak obrazu z kamery",
+                    "Połącz kamerę, aby zobaczyć podgląd.",
+                )
+        self._update_action_states()
+        self._draw_overlays_if_possible()
+
+    def _redetect_frozen(self) -> None:
+        if not self._frozen or self._frozen_frame is None:
+            return
+        self._display_frame = self._frozen_frame
+        self._overlay_detections = self.tracker.detect(
+            self._frozen_frame,
+            self.profile.objects,
+            self.profile.detection,
+        )
+        self._render_display()
+
+    def _toggle_freeze(self) -> None:
+        if self.timer.is_active or self._selection_mode is not None:
+            return
+        if not self._frozen:
+            if self._display_frame is None:
+                return
+            self._set_frozen(True)
+            self.set_status(
+                "Obraz zatrzymany. Możesz zaznaczyć strefę lub dodać kolor autka.",
+                "info",
+            )
+        else:
+            self._set_frozen(False)
+            self.set_status("Powrót do podglądu na żywo.", "info")
+
+    def _enter_selection_mode(self, mode: tuple, status_text: str) -> bool:
+        if not self._has_camera_image():
+            messagebox.showinfo(
+                "Brak obrazu",
+                "Najpierw podłącz kamerę i doczekaj się obrazu na podglądzie.",
+                parent=self.root,
+            )
+            return False
+        if not self._frozen:
+            self._set_frozen(True)
+        self._selection_mode = mode
+        self._drag_start_px = None
+        self._drag_current_px = None
+        self.canvas.configure(cursor="crosshair")
+        self.set_status(status_text, "info")
+        self._update_action_states()
+        self._draw_overlays()
+        return True
+
+    def _clear_selection_mode(self) -> None:
+        if self._selection_mode is None and self._drag_start_px is None:
+            return
+        self._selection_mode = None
+        self._drag_start_px = None
+        self._drag_current_px = None
+        try:
+            self.canvas.configure(cursor="")
+        except tk.TclError:
+            pass
+        self._update_action_states()
+        self._draw_overlays_if_possible()
+
+    def _cancel_selection(self) -> None:
+        if self._selection_mode is None:
+            return
+        mode = self._selection_mode
+        self._clear_selection_mode()
+        if mode[0] == "sample":
+            obj = self.profile.get_object(mode[1])
+            if obj is not None and not obj.colors:
+                self.set_status(
+                    f"Anulowano zaznaczanie. Autko „{obj.name}” czeka na kolor - "
+                    "wybierz je na liście i kliknij „Dodaj kolor”.",
+                    "warn",
+                )
+            else:
+                self.set_status("Anulowano zaznaczanie koloru.", "info")
+        else:
+            self.set_status("Anulowano zaznaczanie strefy.", "info")
+
+    def _on_escape(self, _event=None) -> None:
+        self._cancel_selection()
+
+    def _on_canvas_right_click(self, _event=None) -> None:
+        self._cancel_selection()
+
+    def _start_zone_selection(self) -> None:
+        if self.timer.is_active or self._selection_mode is not None:
+            return
+        self._enter_selection_mode(
+            ("zone",),
+            "Zaznacz strefę start/meta: przeciągnij prostokąt na podglądzie (Esc anuluje).",
+        )
+
+    def _start_sample_selection(self, object_id: str) -> None:
+        if self.timer.is_active or self._selection_mode is not None:
+            return
+        obj = self.profile.get_object(object_id)
+        if obj is None:
+            return
+        self._enter_selection_mode(
+            ("sample", object_id),
+            f"Zaznacz kolorową naklejkę autka „{obj.name}”: "
+            "przeciągnij prostokąt na podglądzie (Esc anuluje).",
+        )
+
+    def _remove_zone(self) -> None:
+        if self.timer.is_active or self._selection_mode is not None:
+            return
+        if self.profile.zone is None:
+            return
+        self.profile.zone = None
+        self.zone_tracker.reset()
+        self._update_zone_info()
+        self._schedule_profile_save()
+        self._update_action_states()
+        self._draw_overlays_if_possible()
+        self.set_status("Usunięto obszar aktywacji.", "info")
+
+    def _update_zone_info(self) -> None:
+        zone = self.profile.zone
+        if zone is None:
+            self.zone_info_var.set("Obszar aktywny: nie zaznaczono")
+            return
+        zone = zone.normalized()
+        self.zone_info_var.set(
+            f"Obszar aktywny: x {zone.x1 * 100:.1f}%-{zone.x2 * 100:.1f}%  |  "
+            f"y {zone.y1 * 100:.1f}%-{zone.y2 * 100:.1f}%"
+        )
+
+    def _canvas_to_frame_px(
+        self,
+        cx: float,
+        cy: float,
+        allow_clamp: bool = False,
+    ) -> tuple[float, float] | None:
+        if self._view is None:
+            return None
+        x0, y0, draw_w, draw_h, frame_w, frame_h = self._view
+        if allow_clamp:
+            cx = min(max(cx, x0), x0 + draw_w)
+            cy = min(max(cy, y0), y0 + draw_h)
+        elif not (x0 <= cx <= x0 + draw_w and y0 <= cy <= y0 + draw_h):
+            return None
+        fx = (cx - x0) * frame_w / max(1, draw_w)
+        fy = (cy - y0) * frame_h / max(1, draw_h)
+        return fx, fy
+
+    def _on_canvas_press(self, event) -> None:
+        if self._selection_mode is None or self._display_frame is None:
+            return
+        point = self._canvas_to_frame_px(event.x, event.y, allow_clamp=False)
+        if point is None:
+            return
+        self._drag_start_px = point
+        self._drag_current_px = point
+        self._draw_overlays()
+
+    def _on_canvas_drag(self, event) -> None:
+        if (
+            self._selection_mode is None
+            or self._drag_start_px is None
+            or self._view is None
+        ):
+            return
+        point = self._canvas_to_frame_px(event.x, event.y, allow_clamp=True)
+        if point is None:
+            return
+        self._drag_current_px = point
+        self._draw_overlays()
+
+    def _on_canvas_release(self, event) -> None:
+        if (
+            self._selection_mode is None
+            or self._drag_start_px is None
+            or self._display_frame is None
+        ):
+            return
+        point = self._canvas_to_frame_px(event.x, event.y, allow_clamp=True)
+        if point is None:
+            point = self._drag_current_px or self._drag_start_px
+        start = self._drag_start_px
+        end = point
+        self._drag_start_px = None
+        self._drag_current_px = None
+
+        x1, x2 = sorted((start[0], end[0]))
+        y1, y2 = sorted((start[1], end[1]))
+
+        if (x2 - x1) < 4.0 or (y2 - y1) < 4.0:
+            self.set_status(
+                "Zaznaczenie jest zbyt małe. Przeciągnij większy prostokąt (Esc anuluje).",
+                "warn",
+            )
+            self._draw_overlays()
+            return
+
+        mode = self._selection_mode
+        if mode[0] == "zone":
+            self._finalize_zone(x1, y1, x2, y2)
+        elif mode[0] == "sample":
+            self._finalize_sample(mode[1], x1, y1, x2, y2)
+
+    def _finalize_zone(self, x1: float, y1: float, x2: float, y2: float) -> None:
+        frame = self._display_frame
+        if frame is None:
+            self._clear_selection_mode()
+            return
+        frame_h, frame_w = frame.shape[:2]
+        zone = ActivationZone(
+            x1 / float(frame_w),
+            y1 / float(frame_h),
+            x2 / float(frame_w),
+            y2 / float(frame_h),
+        ).normalized()
+        if zone.width < 0.005 or zone.height < 0.005:
+            self.set_status(
+                "Obszar aktywacji jest zbyt mały. Zaznacz większy prostokąt (Esc anuluje).",
+                "warn",
+            )
+            self._draw_overlays()
+            return
+
+        self.profile.zone = zone
+        self.zone_tracker.reset()
+        self._clear_selection_mode()
+        self._update_zone_info()
+        self._schedule_profile_save()
+        self.set_status(
+            "Zapisano obszar aktywacji. Możesz zaznaczyć autka albo wrócić do podglądu.",
+            "ok",
+        )
+        self._update_action_states()
+        self._draw_overlays_if_possible()
+
+    def _finalize_sample(
+        self,
+        object_id: str,
+        x1: float,
+        y1: float,
+        x2: float,
+        y2: float,
+    ) -> None:
+        frame = self._display_frame
+        obj = self.profile.get_object(object_id)
+        if frame is None or obj is None:
+            self._clear_selection_mode()
+            return
+
+        frame_h, frame_w = frame.shape[:2]
+        ix1 = max(0, min(frame_w - 1, int(math.floor(x1))))
+        iy1 = max(0, min(frame_h - 1, int(math.floor(y1))))
+        ix2 = max(ix1 + 1, min(frame_w, int(math.ceil(x2))))
+        iy2 = max(iy1 + 1, min(frame_h, int(math.ceil(y2))))
+        roi = frame[iy1:iy2, ix1:ix2]
+
+        try:
+            sample: ColorSample = build_color_sample(roi, name="kolor")
+        except ValueError as exc:
+            messagebox.showwarning(
+                "Nieprawidłowa próbka koloru",
+                str(exc),
+                parent=self.root,
+            )
+            self.set_status(
+                "Próbka odrzucona. Zaznacz ponownie samą kolorową naklejkę (Esc anuluje).",
+                "warn",
+            )
+            self._draw_overlays()
+            return
+
+        base_name = suggest_color_name(sample.hue_center)
+        existing = {color.name.casefold() for color in obj.colors}
+        color_name = base_name
+        suffix = 2
+        while color_name.casefold() in existing:
+            color_name = f"{base_name} {suffix}"
+            suffix += 1
+        sample.name = color_name
+        obj.colors.append(sample)
+
+        self.tracker.reset()
+        self._clear_selection_mode()
+        self._redetect_frozen()
+        self._refresh_objects_tree(select=f"obj:{obj.id}")
+        self._schedule_profile_save()
+        self.set_status(
+            f"Dodano kolor „{color_name}” do autka „{obj.name}”. "
+            "Możesz dodać kolejny kolor lub wrócić do podglądu.",
+            "ok",
+        )
+        self._update_action_states()
+
+    # ------------------------------------------------------------------
+    # Autka i kolory
+    # ------------------------------------------------------------------
+
+    def _selected_object_id(self) -> tuple[str | None, int | None]:
+        selection = self.objects_tree.selection()
+        if not selection:
+            return None, None
+        iid = selection[0]
+        parts = iid.split(":")
+        if len(parts) < 2:
+            return None, None
+        kind, object_id = parts[0], parts[1]
+        if kind == "obj":
+            return object_id, None
+        if kind == "col":
+            try:
+                color_index = int(parts[2])
+            except (IndexError, ValueError):
+                color_index = None
+            return object_id, color_index
+        return None, None
+
+    def _on_object_selection_changed(self, _event=None) -> None:
+        self._update_action_states()
+
+    def _refresh_objects_tree(self, select: str | None = None) -> None:
+        if select is None:
+            current = self.objects_tree.selection()
+            select = current[0] if current else None
+
+        for iid in self.objects_tree.get_children():
+            self.objects_tree.delete(iid)
+        for obj in self.profile.objects:
+            parent_iid = f"obj:{obj.id}"
+            if obj.colors:
+                color_names = ", ".join(color.name for color in obj.colors)
+                count = len(obj.colors)
+                summary = (
+                    f"{count} {_plural_pl(count, 'kolor', 'kolory', 'kolorów')}: "
+                    f"{color_names}"
+                )
+            else:
+                summary = "brak kolorów - użyj „Dodaj kolor”"
+            self.objects_tree.insert(
+                "",
+                "end",
+                iid=parent_iid,
+                text=obj.name,
+                values=(summary,),
+                open=True,
+                tags=("car",),
+            )
+            for index, sample in enumerate(obj.colors):
+                child_iid = f"col:{obj.id}:{index}"
+                details = (
+                    f"RGB {sample.rgb[0]}, {sample.rgb[1]}, {sample.rgb[2]}  |  "
+                    f"H={sample.hue_center:.0f}"
+                )
+                self.objects_tree.insert(
+                    parent_iid,
+                    "end",
+                    iid=child_iid,
+                    text=sample.name,
+                    values=(details,),
+                    tags=("sample",),
+                )
+
+        if select:
+            candidates = [select]
+            parts = select.split(":")
+            if len(parts) >= 2 and parts[0] == "col":
+                candidates.append(f"obj:{parts[1]}")
+            for iid in candidates:
+                if self.objects_tree.exists(iid):
+                    self.objects_tree.selection_set(iid)
+                    self.objects_tree.see(iid)
+                    break
+        self._update_action_states()
+
+    def _next_object_name(self) -> str:
+        used = {obj.name.casefold() for obj in self.profile.objects}
+        number = 1
+        while f"auto {number}" in used:
+            number += 1
+        return f"Auto {number}"
+
+    def _object_name_taken(self, name: str, exclude_id: str | None = None) -> bool:
+        folded = name.casefold()
+        return any(
+            obj.name.casefold() == folded and obj.id != exclude_id
+            for obj in self.profile.objects
+        )
+
+    def _add_object(self) -> None:
+        if self.timer.is_active or self._selection_mode is not None:
+            return
+        if not self._has_camera_image():
+            messagebox.showinfo(
+                "Brak obrazu",
+                "Najpierw podłącz kamerę i doczekaj się obrazu na podglądzie.",
+                parent=self.root,
+            )
+            return
+
+        raw_name = simpledialog.askstring(
+            "Nowe autko",
+            "Podaj nazwę autka:",
+            initialvalue=self._next_object_name(),
+            parent=self.root,
+        )
+        if raw_name is None:
+            return
+        name = raw_name.strip()
+        if not name:
+            messagebox.showwarning("Nazwa autka", "Nazwa nie może być pusta.", parent=self.root)
+            return
+        if self._object_name_taken(name):
+            messagebox.showwarning(
+                "Nazwa autka",
+                f"Autko o nazwie „{name}” już istnieje. Wybierz inną nazwę.",
+                parent=self.root,
+            )
+            return
+
+        obj = TrackedObject(name=name)
+        self.profile.objects.append(obj)
+        self.tracker.reset()
+        self.timer.set_objects(self.profile.objects)
+        self._refresh_objects_tree(select=f"obj:{obj.id}")
+        self._rebuild_results_tree()
+        self._schedule_profile_save()
+        self._update_action_states()
+        self._start_sample_selection(obj.id)
+
+    def _add_color(self) -> None:
+        if self.timer.is_active or self._selection_mode is not None:
+            return
+        object_id, _ = self._selected_object_id()
+        if object_id is None:
+            messagebox.showinfo(
+                "Dodaj kolor",
+                "Najpierw zaznacz autko na liście.",
+                parent=self.root,
+            )
+            return
+        self._start_sample_selection(object_id)
+
+    def _rename_selected(self) -> None:
+        if self.timer.is_active or self._selection_mode is not None:
+            return
+        object_id, _ = self._selected_object_id()
+        if object_id is None:
+            return
+        obj = self.profile.get_object(object_id)
+        if obj is None:
+            return
+
+        raw_name = simpledialog.askstring(
+            "Zmień nazwę",
+            "Nowa nazwa autka:",
+            initialvalue=obj.name,
+            parent=self.root,
+        )
+        if raw_name is None:
+            return
+        new_name = raw_name.strip()
+        if not new_name:
+            messagebox.showwarning("Nazwa autka", "Nazwa nie może być pusta.", parent=self.root)
+            return
+        if self._object_name_taken(new_name, exclude_id=obj.id):
+            messagebox.showwarning(
+                "Nazwa autka",
+                f"Autko o nazwie „{new_name}” już istnieje.",
+                parent=self.root,
+            )
+            return
+
+        obj.name = new_name
+        self.timer.set_objects(self.profile.objects)
+        self._refresh_objects_tree(select=f"obj:{obj.id}")
+        self._rebuild_results_tree()
+        self._schedule_profile_save()
+        if self._frozen:
+            self._redetect_frozen()
+        self.set_status(f"Zmieniono nazwę autka na „{new_name}”.", "info")
+
+    def _remove_selected(self) -> None:
+        if self.timer.is_active or self._selection_mode is not None:
+            return
+        object_id, color_index = self._selected_object_id()
+        if object_id is None:
+            return
+        obj = self.profile.get_object(object_id)
+        if obj is None:
+            return
+
+        if color_index is not None and not (0 <= color_index < len(obj.colors)):
+            self._refresh_objects_tree(select=f"obj:{obj.id}")
+            return
+
+        object_kept = True
+        if color_index is not None:
+            sample = obj.colors[color_index]
+            if len(obj.colors) == 1:
+                if not messagebox.askyesno(
+                    "Usuń autko",
+                    f"„{sample.name}” to ostatni kolor autka „{obj.name}”.\n"
+                    "Usunąć całe autko?",
+                    parent=self.root,
+                ):
+                    return
+                self.profile.objects = [o for o in self.profile.objects if o.id != obj.id]
+                self.zone_tracker.forget(obj.id)
+                message = f"Usunięto autko „{obj.name}”."
+                object_kept = False
+            else:
+                if not messagebox.askyesno(
+                    "Usuń kolor",
+                    f"Usunąć kolor „{sample.name}” z autka „{obj.name}”?",
+                    parent=self.root,
+                ):
+                    return
+                del obj.colors[color_index]
+                message = f"Usunięto kolor „{sample.name}” z autka „{obj.name}”."
+        else:
+            if not messagebox.askyesno(
+                "Usuń autko",
+                f"Usunąć autko „{obj.name}” wraz z jego kolorami?",
+                parent=self.root,
+            ):
+                return
+            self.profile.objects = [o for o in self.profile.objects if o.id != obj.id]
+            self.zone_tracker.forget(obj.id)
+            message = f"Usunięto autko „{obj.name}”."
+            object_kept = False
+
+        self.tracker.reset()
+        self.timer.set_objects(self.profile.objects)
+        self._refresh_objects_tree(select=f"obj:{obj.id}" if object_kept else None)
+        self._rebuild_results_tree()
+        self._schedule_profile_save()
+        self._update_action_states()
+        if self._frozen:
+            self._redetect_frozen()
+        else:
+            self._draw_overlays_if_possible()
+        self.set_status(message, "info")
+
+    # ------------------------------------------------------------------
+    # Sesja i pomiar czasu
+    # ------------------------------------------------------------------
+
+    def _start_session(self) -> None:
+        if self.timer.is_active:
+            return
+        if self._selection_mode is not None:
+            self._clear_selection_mode()
+
+        snap = self._camera_snapshot
+        if self.camera is None or snap.state != "live" or snap.frame is None:
+            messagebox.showwarning(
+                "Brak obrazu z kamery",
+                "Najpierw podłącz kamerę i doczekaj się obrazu na podglądzie.",
+                parent=self.root,
+            )
+            return
+        if self.profile.zone is None:
+            messagebox.showwarning(
+                "Brak obszaru aktywacji",
+                "Zaznacz obszar start/meta w zakładce „Strefa start/meta”.",
+                parent=self.root,
+            )
+            return
+        if not self.profile.objects:
+            messagebox.showwarning(
+                "Brak autek",
+                "Dodaj przynajmniej jedno autko i jego kolor w zakładce „Autka i kolory”.",
+                parent=self.root,
+            )
+            return
+        for obj in self.profile.objects:
+            if not obj.colors:
+                messagebox.showwarning(
+                    "Brak koloru autka",
+                    f"Autko „{obj.name}” nie ma zdefiniowanego koloru.\n"
+                    "Dodaj kolor albo usuń autko przed rozpoczęciem sesji.",
+                    parent=self.root,
+                )
+                return
+
+        if self._frozen:
+            self._set_frozen(False)
+
+        self.timer.set_objects(self.profile.objects)
+        self.timer.min_lap_time = self.profile.timing.min_lap_time
+        self.zone_tracker.reset()
+        self._suppress_crossings_once = True
+
+        started_wall = datetime.now()
+        log_path = create_session_log_path(self.output_dir, started_wall)
+        try:
+            logger = SessionLogger(
+                log_path,
+                self.profile,
+                self.profile_path,
+                self.profile.camera_index,
+                started_wall,
+            )
+        except StorageError as exc:
+            messagebox.showerror("Nie można zapisać sesji", str(exc), parent=self.root)
+            return
+
+        self.timer.start(started_wall)
+        logger.log_note(started_wall, 0.0, "START SESJI")
+        self.logger = logger
+        self._last_log_path = log_path
+        self._set_file_info(log_path)
+
+        self._rebuild_results_tree()
+        self._update_session_labels()
+        self._update_action_states()
+        self._save_profile_now()
+        self.set_status(f"Sesja rozpoczęta. Raport: {log_path.name}", "ok")
+
+    def _toggle_pause(self) -> None:
+        if self.timer.state == SessionState.RUNNING:
+            self.timer.pause()
+            if self.logger is not None:
+                self.logger.log_note(datetime.now(), self.timer.elapsed(), "PAUZA")
+            self.set_status("Sesja wstrzymana.", "info")
+        elif self.timer.state == SessionState.PAUSED:
+            snap = self._camera_snapshot
+            if self.camera is None or snap.state != "live" or snap.frame is None:
+                messagebox.showwarning(
+                    "Brak obrazu z kamery",
+                    "Nie można wznowić sesji bez obrazu z kamery. Podłącz kamerę.",
+                    parent=self.root,
+                )
+                return
+            self.timer.resume()
+            if self.logger is not None:
+                self.logger.log_note(datetime.now(), self.timer.elapsed(), "WZNOWIENIE")
+            self.set_status("Sesja wznowiona.", "ok")
+        else:
+            return
+
+        self._update_session_labels()
+        self._update_action_states()
+        self._refresh_results_table(force=True)
+
+    def _stop_session(self) -> None:
+        if not self.timer.is_active:
+            return
+        if not messagebox.askyesno(
+            "Zakończenie sesji",
+            "Zakończyć bieżącą sesję i zapisać raport z podsumowaniem?",
+            parent=self.root,
+        ):
+            return
+        self._finish_session()
+
+    def _finish_session(self) -> None:
+        if not self.timer.is_active:
+            return
+        end_wall = datetime.now()
+        total = self.timer.stop(end_wall)
+        self._suppress_crossings_once = False
+
+        if self.logger is not None:
+            self.logger.log_note(
+                end_wall,
+                total,
+                f"ZAKOŃCZENIE SESJI | Czas sesji: {format_time(total)}",
+            )
+            self.logger.write_summary(self.timer, end_wall)
+            self.logger.close()
+            self.logger = None
+
+        self._update_session_labels()
+        self._update_action_states()
+        self._refresh_results_table(force=True)
+        if self._last_log_path is not None:
+            self._set_file_info(self._last_log_path)
+            self.set_status(
+                f"Sesja zakończona. Zapisano raport: {self._last_log_path.name}",
+                "ok",
+            )
+        else:
+            self.set_status("Sesja zakończona.", "ok")
+
+    def _update_session_labels(self) -> None:
+        state = self.timer.state
+        elapsed = 0.0 if state == SessionState.IDLE else self.timer.elapsed()
+        self.session_clock_var.set(f"Czas sesji: {format_time(elapsed)}")
+
+        if state == SessionState.IDLE:
+            self.session_state_var.set("Stan: gotowa do startu")
+            color = MUTED
+        elif state == SessionState.RUNNING:
+            self.session_state_var.set("Stan: pomiar")
+            color = "#15803d"
+        elif state == SessionState.PAUSED:
+            self.session_state_var.set("Stan: pauza")
+            color = "#b45309"
+        else:
+            self.session_state_var.set("Stan: zakończona")
+            color = MUTED
+
+        self.state_label.configure(foreground=color)
+        self.pause_btn.configure(text="Wznów" if state == SessionState.PAUSED else "Pauza")
+
+    def _rebuild_results_tree(self) -> None:
+        for iid in self.results_tree.get_children():
+            self.results_tree.delete(iid)
+        for index, obj in enumerate(self.profile.objects):
+            tag = "even" if index % 2 == 0 else "odd"
+            self.results_tree.insert(
+                "",
+                "end",
+                iid=f"res_{obj.id}",
+                values=(obj.name, "0", DASH, DASH, DASH, DASH),
+                tags=(tag,),
+            )
+        count = len(self.profile.objects)
+        if count == 0:
+            self.results_summary_var.set("brak autek")
+        else:
+            self.results_summary_var.set(
+                f"{count} {_plural_pl(count, 'autko', 'autka', 'autek')}"
+            )
+        self._last_results_update = 0.0
+        self._refresh_results_table(force=True)
+
+    def _refresh_results_table(self, force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and (now - self._last_results_update) < 0.08:
+            return
+        self._last_results_update = now
+
+        snapshots = {snap.object_id: snap for snap in self.timer.snapshot()}
+        for index, obj in enumerate(self.profile.objects):
+            iid = f"res_{obj.id}"
+            if not self.results_tree.exists(iid):
+                continue
+            snap = snapshots.get(obj.id)
+            if snap is None:
+                values = (obj.name, "0", DASH, DASH, DASH, DASH)
+            else:
+                values = (
+                    snap.name,
+                    str(snap.lap_count),
+                    format_time(snap.last_lap),
+                    format_time(snap.best_lap),
+                    format_time(snap.current_lap) if snap.current_lap is not None else DASH,
+                    format_time(snap.total_time),
+                )
+            current = self.results_tree.item(iid, "values")
+            if tuple(str(value) for value in current) != tuple(str(value) for value in values):
+                self.results_tree.item(iid, values=values)
+
+    # ------------------------------------------------------------------
+    # Stany kontrolek, pasek statusu, zapis profilu
+    # ------------------------------------------------------------------
+
+    def _update_action_states(self) -> None:
+        if not hasattr(self, "start_btn"):
+            return
+
+        state = self.timer.state
+        running = state == SessionState.RUNNING
+        active = self.timer.is_active
+        selecting = self._selection_mode is not None
+        scanning = self._scan_in_progress
+        has_frame = self._display_frame is not None
+        connected = self.camera is not None
+
+        can_camera = (not running) and (not selecting)
+        camera_enabled = can_camera and (not scanning)
+        self.camera_combo.configure(state="readonly" if camera_enabled else "disabled")
+        self.refresh_cameras_btn.configure(state="normal" if camera_enabled else "disabled")
+        self.connect_btn.configure(text="Rozłącz" if connected else "Połącz")
+        self.connect_btn.configure(state="normal" if can_camera else "disabled")
+
+        self.freeze_btn.configure(text="Wznów obraz" if self._frozen else "Zamroź obraz")
+        can_freeze = (not active) and (not selecting) and (self._frozen or has_frame)
+        self.freeze_btn.configure(state="normal" if can_freeze else "disabled")
+
+        self.start_btn.configure(state="disabled" if active else "normal")
+        self.pause_btn.configure(state="normal" if active else "disabled")
+        self.pause_btn.configure(text="Wznów" if state == SessionState.PAUSED else "Pauza")
+        self.stop_btn.configure(state="normal" if active else "disabled")
+
+        edit_ok = (not active) and (not selecting)
+        object_id, _ = self._selected_object_id()
+        has_selection = object_id is not None and self.profile.get_object(object_id) is not None
+
+        self.add_object_btn.configure(
+            state="normal" if edit_ok and has_frame else "disabled"
+        )
+        self.add_color_btn.configure(
+            state="normal" if edit_ok and has_selection and has_frame else "disabled"
+        )
+        self.rename_object_btn.configure(
+            state="normal" if edit_ok and has_selection else "disabled"
+        )
+        self.remove_object_btn.configure(
+            state="normal" if edit_ok and has_selection else "disabled"
+        )
+
+        self.zone_select_btn.configure(
+            state="normal" if edit_ok and has_frame else "disabled"
+        )
+        self.zone_remove_btn.configure(
+            state="normal" if edit_ok and self.profile.zone is not None else "disabled"
+        )
+
+        scale_state = ["!disabled"] if edit_ok else ["disabled"]
+        for scale, *_rest in self._scale_widgets.values():
+            scale.state(scale_state)
+        self.reset_settings_btn.configure(state="normal" if edit_ok else "disabled")
+
+        if selecting:
+            self.mode_cancel_btn.grid()
+        else:
+            self.mode_cancel_btn.grid_remove()
+
+    def set_status(self, text: str, kind: str = "info") -> None:
+        colors = {
+            "info": TEXT,
+            "ok": "#166534",
+            "warn": "#92400e",
+            "error": "#b91c1c",
+        }
+        try:
+            self.status_var.set(text)
+            self.status_label.configure(foreground=colors.get(kind, TEXT))
+        except tk.TclError:
+            pass
+
+    def _set_file_info(self, path: Path | None) -> None:
+        if path is None:
+            self.file_info_var.set(f"Katalog: {self.output_dir}")
+        else:
+            self.file_info_var.set(f"Plik sesji: {path.name}  |  {self.output_dir}")
+
+    def _schedule_profile_save(self) -> None:
+        if self._closing:
+            return
+        if self._profile_save_after_id is not None:
+            try:
+                self.root.after_cancel(self._profile_save_after_id)
+            except tk.TclError:
+                pass
+        self._profile_save_after_id = self.root.after(350, self._save_profile_now)
+
+    def _save_profile_now(self) -> None:
+        self._profile_save_after_id = None
+        if self._closing:
+            # Zapis przy zamykaniu nadal musi się udać; błędy są tylko wypisywane.
+            try:
+                save_profile(self.profile, self.output_dir)
+            except StorageError as exc:
+                print(f"[CameraLap] {exc}")
+            return
+        try:
+            save_profile(self.profile, self.output_dir)
+        except StorageError as exc:
+            message = str(exc)
+            if message != self._profile_error_last:
+                self._profile_error_last = message
+                self.set_status(message, "error")
+                messagebox.showwarning("Zapis profilu", message, parent=self.root)
+
+    def _tick(self) -> None:
+        self._tick_after_id = None
+        if self._closing:
+            return
+        try:
+            self._process_camera()
+            self._update_session_labels()
+            self._refresh_results_table()
+            self._update_camera_info()
+        except tk.TclError:
+            if self._closing:
+                return
+            traceback.print_exc()
+        except Exception as exc:
+            traceback.print_exc()
+            self.set_status(f"Nieoczekiwany błąd: {exc}", "error")
+        finally:
+            if not self._closing:
+                self._tick_after_id = self.root.after(20, self._tick)
+
+    def _cancel_after_callback(self, attribute: str) -> None:
+        after_id = getattr(self, attribute, None)
+        if after_id is not None:
+            try:
+                self.root.after_cancel(after_id)
+            except tk.TclError:
+                pass
+            setattr(self, attribute, None)
+
+    def _on_close(self) -> None:
+        if self._closing:
+            return
+        if self.timer.is_active:
+            if not messagebox.askyesno(
+                "Zamknięcie programu",
+                "Trwa sesja. Zakończyć ją, zapisać raport i zamknąć program?",
+                parent=self.root,
+            ):
+                return
+            try:
+                self._finish_session()
+            except Exception:
+                traceback.print_exc()
+
+        self._closing = True
+        for attribute in (
+            "_profile_save_after_id",
+            "_tick_after_id",
+            "_scan_poll_after_id",
+            "_startup_scan_after_id",
+            "_startup_warning_after_id",
+        ):
+            self._cancel_after_callback(attribute)
+
+        self._save_profile_now()
+        if self.logger is not None:
+            self.logger.close()
+            self.logger = None
+        self._stop_camera_worker()
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            pass
+
+
+def main() -> None:
+    """Punkt wejścia aplikacji."""
+    root = tk.Tk()
+    CameraLapApp(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
