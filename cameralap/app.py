@@ -1612,8 +1612,16 @@ class CameraLapApp:
 
         for key, entry in self._camera_control_widgets.items():
             spec = spec_for_backend(entry["spec"], self._camera_backend_name)
-            minimum, maximum = spec.minimum, spec.maximum
+            minimum, maximum, step = spec.minimum, spec.maximum, spec.step
             state = self._camera_controls_snapshot.get(key)
+            if state is not None:
+                if state.minimum is not None and state.maximum is not None:
+                    minimum = float(state.minimum)
+                    maximum = float(state.maximum)
+                if state.step is not None and state.step > 0:
+                    step = float(state.step)
+            if maximum <= minimum:
+                maximum = minimum + max(step, 1.0)
             if state is not None and state.raw is not None:
                 if state.raw < minimum:
                     minimum = float(math.floor(state.raw / 10.0) * 10)
@@ -1622,11 +1630,11 @@ class CameraLapApp:
             if (
                 minimum != entry["minimum"]
                 or maximum != entry["maximum"]
-                or spec.step != entry["step"]
+                or step != entry["step"]
             ):
                 entry["minimum"] = minimum
                 entry["maximum"] = maximum
-                entry["step"] = spec.step
+                entry["step"] = step
                 entry["scale"].configure(from_=minimum, to=maximum)
             if state is not None and state.raw is not None and not entry["dragging"]:
                 value = max(minimum, min(maximum, float(state.raw)))

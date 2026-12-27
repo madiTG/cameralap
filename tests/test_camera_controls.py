@@ -1,4 +1,7 @@
+import struct
+import sys
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -6,6 +9,7 @@ import cv2
 import numpy as np
 
 from cameralap import camera as camera_module
+from cameralap import v4l2_controls as v4l2_module
 from cameralap.camera_controls import (
     ALL_SPECS,
     BY_KEY,
@@ -20,17 +24,29 @@ from cameralap.camera_controls import (
     spec_for_backend,
     toggle_candidates,
 )
+from cameralap.v4l2_controls import (
+    V4L2_CIDS,
+    VIDIOC_QUERYCTRL,
+    V4L2ControlInfo,
+    parse_query_reply,
+    query_device_controls,
+)
 
 
 class FakeVideoCapture:
     instances = []
+    backend_name_class = "DSHOW"
+    initial_unsupported: set[int] = set()
 
     def __init__(self, index, backend):
         self.index = index
         self.backend = backend
+        self.backend_name = FakeVideoCapture.backend_name_class
         self.opened = True
         self.released = False
-        self.unsupported = set()
+        self.unsupported = set(FakeVideoCapture.initial_unsupported)
+        self.get_calls: list[int] = []
+        self.set_calls: list[tuple[int, float]] = []
         self.props = {
             cv2.CAP_PROP_ZOOM: 100.0,
             cv2.CAP_PROP_FOCUS: 250.0,
@@ -46,25 +62,36 @@ class FakeVideoCapture:
             cv2.CAP_PROP_GAMMA: 100.0,
             cv2.CAP_PROP_AUTOFOCUS: 1.0,
         }
+        if self.backend_name == "V4L2":
+            self.props[cv2.CAP_PROP_EXPOSURE] = 156.0
+            self.props[cv2.CAP_PROP_AUTO_EXPOSURE] = 3.0
         FakeVideoCapture.instances.append(self)
 
     def isOpened(self):
         return self.opened
 
     def getBackendName(self):
-        return "DSHOW"
+        return self.backend_name
 
     def set(self, prop, value):
+        self.set_calls.append((prop, float(value)))
         if prop in self.unsupported:
             return False
-        if prop == cv2.CAP_PROP_AUTO_EXPOSURE and float(value) not in (0.25, 0.75):
+        if prop == cv2.CAP_PROP_AUTO_EXPOSURE and float(value) not in (
+            0.0,
+            0.25,
+            0.75,
+            1.0,
+            3.0,
+        ):
             return False
         self.props[prop] = float(value)
         return True
 
     def get(self, prop):
+        self.get_calls.append(prop)
         if prop in self.unsupported:
-            return 0.0
+            return -1.0 if self.backend_name == "V4L2" else 0.0
         return self.props.get(prop, 0.0)
 
     def read(self):
@@ -135,21 +162,120 @@ class CameraToggleTests(unittest.TestCase):
         self.assertTrue(decode_toggle("auto_exposure", 0.0, "MSMF"))
 
 
+class V4L2ControlQueryTests(unittest.TestCase):
+    def test_cids_are_unique_and_match_v4l2_constants(self):
+        self.assertEqual(len(V4L2_CIDS), len(set(V4L2_CIDS.values())))
+        self.assertEqual(V4L2_CIDS["brightness"], 0x00980900)
+        self.assertEqual(V4L2_CIDS["zoom"], 0x009A090D)
+        self.assertEqual(V4L2_CIDS["wb_temperature"], 0x0098091A)
+        self.assertEqual(VIDIOC_QUERYCTRL, 0xC0445624)
+
+    def test_parse_query_reply_reads_ranges_and_flags(self):
+        reply = struct.pack(
+            "=II32siiiiIII",
+            V4L2_CIDS["zoom"],
+            1,
+            b"Zoom, Absolute",
+            100,
+            500,
+            1,
+            100,
+            0,
+            0,
+            0,
+        )
+        info = parse_query_reply(reply)
+        self.assertIsNotNone(info)
+        self.assertEqual((info.minimum, info.maximum, info.step, info.default), (100.0, 500.0, 1.0, 100.0))
+        self.assertTrue(info.writable)
+
+        disabled = struct.pack(
+            "=II32siiiiIII",
+            V4L2_CIDS["focus"],
+            1,
+            b"Focus",
+            0,
+            1023,
+            1,
+            0,
+            v4l2_module.V4L2_CTRL_FLAG_DISABLED,
+            0,
+            0,
+        )
+        self.assertFalse(parse_query_reply(disabled).writable)
+        self.assertIsNone(parse_query_reply(b"za-krotkie"))
+
+    def test_query_device_controls_reads_supported_controls(self):
+        calls = []
+
+        def fake_ioctl(fd, request, buf, mutate=True):
+            calls.append((fd, request))
+            cid = struct.unpack_from("=I", buf, 0)[0]
+            if cid == V4L2_CIDS["brightness"]:
+                reply = struct.pack(
+                    "=II32siiiiIII", cid, 1, b"Brightness", -64, 64, 1, 0, 0, 0, 0
+                )
+            elif cid == V4L2_CIDS["zoom"]:
+                reply = struct.pack(
+                    "=II32siiiiIII", cid, 1, b"Zoom", 100, 500, 1, 100, 0, 0, 0
+                )
+            else:
+                raise OSError(22, "Invalid argument")
+            buf[:] = reply
+            return reply
+
+        fake_fcntl = types.SimpleNamespace(ioctl=fake_ioctl)
+        with mock.patch.object(v4l2_module.sys, "platform", "linux"), mock.patch.object(
+            v4l2_module.os, "O_NONBLOCK", 0x800, create=True
+        ), mock.patch.object(
+            v4l2_module.os, "open", return_value=7
+        ) as open_mock, mock.patch.object(v4l2_module.os, "close") as close_mock, mock.patch.dict(
+            sys.modules, {"fcntl": fake_fcntl}
+        ):
+            controls = query_device_controls("/dev/video0")
+        self.assertEqual(set(controls), {"brightness", "zoom"})
+        self.assertEqual(controls["brightness"].minimum, -64.0)
+        self.assertEqual(controls["brightness"].maximum, 64.0)
+        self.assertEqual(controls["zoom"].minimum, 100.0)
+        self.assertEqual(controls["zoom"].maximum, 500.0)
+        self.assertEqual(open_mock.call_count, 1)
+        close_mock.assert_called_once_with(7)
+        self.assertTrue(calls)
+        self.assertTrue(all(request == VIDIOC_QUERYCTRL for _, request in calls))
+
+    def test_query_device_controls_returns_none_when_unavailable(self):
+        with mock.patch.object(v4l2_module.sys, "platform", "win32"):
+            self.assertIsNone(query_device_controls("/dev/video0"))
+        with mock.patch.object(v4l2_module.sys, "platform", "linux"), mock.patch.object(
+            v4l2_module.os, "open", side_effect=OSError(13, "Permission denied")
+        ):
+            self.assertIsNone(query_device_controls("/dev/video0"))
+
+
 class CameraStreamControlsTests(unittest.TestCase):
     def setUp(self):
         FakeVideoCapture.instances.clear()
+        FakeVideoCapture.backend_name_class = "DSHOW"
+        FakeVideoCapture.initial_unsupported = set()
         self.patch_capture = mock.patch.object(
             camera_module.cv2, "VideoCapture", FakeVideoCapture
         )
         self.patch_backends = mock.patch.object(
             camera_module, "camera_backends", return_value=[cv2.CAP_DSHOW]
         )
+        self.patch_query = mock.patch.object(
+            camera_module, "query_v4l2_controls", return_value=None
+        )
         self.patch_capture.start()
         self.patch_backends.start()
+        self.patch_query.start()
 
     def tearDown(self):
+        self.patch_query.stop()
         self.patch_backends.stop()
         self.patch_capture.stop()
+        FakeVideoCapture.backend_name_class = "DSHOW"
+        FakeVideoCapture.initial_unsupported = set()
 
     def _wait_live(self, stream, timeout=2.0):
         deadline = time.monotonic() + timeout
@@ -212,10 +338,121 @@ class CameraStreamControlsTests(unittest.TestCase):
             self.assertFalse(stream.refresh_controls())
             self.assertTrue(FakeVideoCapture.instances[-1].released)
 
+    def test_v4l2_uses_device_ranges_and_skips_unsupported_controls(self):
+        ranges = {
+            "zoom": V4L2ControlInfo(100.0, 500.0, 1.0, 100.0),
+            "exposure": V4L2ControlInfo(1.0, 5000.0, 1.0, 156.0),
+            "gain": V4L2ControlInfo(0.0, 255.0, 1.0, 0.0),
+            "brightness": V4L2ControlInfo(-64.0, 64.0, 1.0, 0.0),
+            "contrast": V4L2ControlInfo(0.0, 255.0, 1.0, 128.0),
+            "auto_exposure": V4L2ControlInfo(0.0, 3.0, 1.0, 3.0),
+        }
+        FakeVideoCapture.backend_name_class = "V4L2"
+        allowed_props = {
+            camera_prop_id(BY_KEY[key])
+            for key in ranges
+            if camera_prop_id(BY_KEY[key]) is not None
+        }
+        with mock.patch.object(
+            camera_module, "camera_backends", return_value=[cv2.CAP_V4L2]
+        ), mock.patch.object(
+            camera_module, "query_v4l2_controls", return_value=ranges
+        ):
+            stream = camera_module.CameraStream(0)
+            stream.start()
+            try:
+                snap = self._wait_live(stream)
+                capture = FakeVideoCapture.instances[-1]
+                self.assertEqual(snap.backend_name, "V4L2")
+                self.assertEqual(snap.controls["zoom"].raw, 100.0)
+                self.assertEqual(snap.controls["zoom"].minimum, 100.0)
+                self.assertEqual(snap.controls["zoom"].maximum, 500.0)
+                self.assertEqual(snap.controls["zoom"].step, 1.0)
+                self.assertIsNone(snap.controls["zoom"].supported)
+                self.assertFalse(snap.controls["wb_temperature"].supported)
+                self.assertIsNone(snap.controls["wb_temperature"].raw)
+                # Odczyt początkowy nie pyta sterownika o nieobsługiwane kontrolki
+                self.assertTrue(set(capture.get_calls) <= allowed_props)
+                self.assertNotIn(cv2.CAP_PROP_WB_TEMPERATURE, capture.get_calls)
+
+                # Zmiana zoomu: tylko set/get zoomu, bez pełnego odczytu wszystkich opcji
+                capture.set_calls.clear()
+                capture.get_calls.clear()
+                self.assertTrue(stream.set_control("zoom", 250.0))
+                self.assertEqual(capture.set_calls, [(cv2.CAP_PROP_ZOOM, 250.0)])
+                self.assertEqual(capture.get_calls, [cv2.CAP_PROP_ZOOM])
+                self.assertEqual(stream.snapshot().controls["zoom"].raw, 250.0)
+
+                # Wartość poza zakresem V4L2 jest przycinana przed wysłaniem
+                capture.set_calls.clear()
+                self.assertTrue(stream.set_control("zoom", 9999.0))
+                self.assertEqual(capture.set_calls, [(cv2.CAP_PROP_ZOOM, 500.0)])
+                self.assertEqual(stream.snapshot().controls["zoom"].raw, 500.0)
+
+                # Nieobsługiwany parametr: zero wywołań set/get do sterownika
+                capture.set_calls.clear()
+                capture.get_calls.clear()
+                self.assertFalse(stream.set_control("wb_temperature", 4600.0))
+                self.assertEqual(capture.set_calls, [])
+                self.assertEqual(capture.get_calls, [])
+
+                # Auto ekspozycja V4L2: 1.0 = manual, 3.0 = auto; odczyt tylko powiązanych
+                capture.set_calls.clear()
+                capture.get_calls.clear()
+                self.assertTrue(stream.set_toggle("auto_exposure", False))
+                snap = stream.snapshot()
+                self.assertEqual(snap.controls["auto_exposure"].raw, 1.0)
+                self.assertTrue(snap.controls["auto_exposure"].supported)
+                self.assertIn(cv2.CAP_PROP_AUTO_EXPOSURE, capture.get_calls)
+                self.assertIn(cv2.CAP_PROP_EXPOSURE, capture.get_calls)
+                self.assertNotIn(cv2.CAP_PROP_WB_TEMPERATURE, capture.get_calls)
+                self.assertLessEqual(len(capture.get_calls), 3)
+
+                # Odczyt z przycisku również pomija nieobsługiwane kontrolki
+                capture.get_calls.clear()
+                self.assertTrue(stream.refresh_controls())
+                self.assertTrue(set(capture.get_calls) <= allowed_props)
+            finally:
+                stream.stop()
+
+    def test_v4l2_negative_readback_marks_control_unsupported_without_query(self):
+        FakeVideoCapture.backend_name_class = "V4L2"
+        FakeVideoCapture.initial_unsupported = {
+            cv2.CAP_PROP_ZOOM,
+            cv2.CAP_PROP_WB_TEMPERATURE,
+        }
+        with mock.patch.object(
+            camera_module, "camera_backends", return_value=[cv2.CAP_V4L2]
+        ):
+            stream = camera_module.CameraStream(0)
+            stream.start()
+            try:
+                snap = self._wait_live(stream)
+                capture = FakeVideoCapture.instances[-1]
+                self.assertFalse(snap.controls["zoom"].supported)
+                self.assertIsNone(snap.controls["zoom"].raw)
+                self.assertFalse(snap.controls["wb_temperature"].supported)
+                capture.set_calls.clear()
+                capture.get_calls.clear()
+                self.assertFalse(stream.set_control("zoom", 200.0))
+                self.assertEqual(capture.set_calls, [])
+                self.assertEqual(capture.get_calls, [])
+            finally:
+                stream.stop()
+
     def test_snapshot_defaults_keep_legacy_constructor_compatible(self):
         snap = camera_module.CameraSnapshot(None, 0, "stopped", "", 0.0, 0, 0)
         self.assertEqual(snap.controls, {})
         self.assertEqual(snap.backend_name, "")
+
+    def test_quiet_opencv_logs_restores_log_level(self):
+        logging = camera_module._cv_logging
+        if logging is None:
+            self.skipTest("Brak cv2.utils.logging w tej wersji OpenCV")
+        before = logging.getLogLevel()
+        with camera_module._quiet_opencv_logs():
+            self.assertEqual(logging.getLogLevel(), logging.LOG_LEVEL_SILENT)
+        self.assertEqual(logging.getLogLevel(), before)
 
 
 if __name__ == "__main__":

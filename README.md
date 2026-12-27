@@ -269,11 +269,17 @@ Przykładowy fragment raportu:
   (`ZOOM`, `FOCUS`, `AUTOFOCUS`, `EXPOSURE`, `AUTO_EXPOSURE`, `GAIN`,
   `WB_TEMPERATURE`, `AUTO_WB`, `BRIGHTNESS`, `CONTRAST`, `SATURATION`,
   `SHARPNESS`, `GAMMA`). Polecenia trafiają do kolejki wykonywanej w wątku
-  kamery, więc zmiana parametru nie blokuje podglądu. OpenCV nie udostępnia
-  prostego zapytania o listę obsługiwanych opcji - jeśli kamera odrzuci
-  ustawienie (albo tryb automatyczny nie zmieni stanu po odczycie), kontrolka
-  zostaje wyszarzona i oznaczona jako `niedostępne`. Przycisk **Odczytaj z
-  kamery** ponownie odczytuje wartości i pozwala spróbować ponownie.
+  kamery, więc zmiana parametru nie blokuje podglądu. Na Ubuntu (backend V4L2)
+  aplikacja odpytuje urządzenie przez `VIDIOC_QUERYCTRL`, pobiera rzeczywiste
+  zakresy i od razu wyłącza opcje nieobsługiwane. Na Windows (DirectShow)
+  zakresy są orientacyjne, a brak wsparcia jest wykrywany przy pierwszej
+  próbie. Zmiana suwaka odczytuje z kamery tylko zmieniany parametr (oraz
+  powiązany z trybem automatycznym), a nie wszystkie naraz. Jeśli kamera
+  odrzuci ustawienie (albo tryb automatyczny nie zmieni stanu po odczycie),
+  kontrolka zostaje wyszarzona i oznaczona jako `niedostępne`. Przycisk
+  **Odczytaj z kamery** ponownie odczytuje wartości i pozwala spróbować
+  ponownie. Komunikaty OpenCV podczas odczytu i zapisu właściwości są na ten
+  czas wyciszane, żeby terminal nie był zalewany ostrzeżeniami.
 
 ## Ważne wskazówki i ograniczenia
 
@@ -347,6 +353,13 @@ Przykładowy fragment raportu:
   dostarcza własne narzędzie do ustawiania zoomu/ekspozycji, ustaw tam
   parametry przed uruchomieniem pomiaru. Przycisk **Odczytaj z kamery**
   odświeża wartości i ponownie włącza kontrolki po wcześniejszym odrzuceniu.
+- **Błędy V4L2 przy przesuwaniu suwaków na Ubuntu** (np. `VIDIOC_S_CTRL:
+  Invalid argument`, `Unsupported property`, `VIDIOC_G_CTRL`). Aplikacja
+  wykrywa dostępne kontrolki i ich zakresy natywnie przez `VIDIOC_QUERYCTRL`,
+  przycina wartości do zakresu, pomija nieobsługiwane opcje i wycisza
+  komunikaty OpenCV przy odczycie/zapisie. Jeśli mimo to pojawi się błąd,
+  sprawdź listę kontrolek poleceniem `v4l2-ctl --list-ctrls --device
+  /dev/video0` (pakiet `v4l-utils`) i porównaj ją z zakładką **Kamera**.
 - **Uszkodzony profil `profil_sesji.json`.** Program pokaże ostrzeżenie i
   wystartuje z pustym profilem; usuń lub popraw uszkodzony plik. Raporty sesji
   `sesja_*.txt` są niezależne od profilu.
@@ -373,6 +386,7 @@ cameralap/
   app.py                # interfejs Tkinter, podgląd, rysowanie, sesja, wyścig
   camera.py             # wykrywanie kamer, wątek strumienia i kolejka poleceń
   camera_controls.py    # definicje parametrów kamery (CAP_PROP_*, zakresy, auto)
+  v4l2_controls.py      # wykrywanie kontrolek i zakresów V4L2 na Linuxie (ioctl)
   colors.py             # próbki HSV, maski, tracker autek
   models.py             # model profilu, autek, kolorów, strefy i wyścigu
   sound.py              # generowanie tonów WAV i odtwarzanie startera

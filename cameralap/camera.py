@@ -9,6 +9,7 @@ import re
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 import cv2
@@ -20,15 +21,48 @@ from .camera_controls import (
     KIND_SCALE,
     KIND_TOGGLE,
     CameraControlState,
+    backend_kind,
     camera_prop_id,
     decode_toggle,
     toggle_candidates,
 )
+from .v4l2_controls import V4L2ControlInfo, query_v4l2_controls
 
 DEFAULT_WIDTH = 1280
 DEFAULT_HEIGHT = 720
 DEFAULT_FPS = 30.0
 MAX_PROBE_INDEX = 5
+
+try:
+    from cv2.utils import logging as _cv_logging
+except Exception:  # starsze buildy OpenCV bez modułu logging
+    _cv_logging = None
+
+
+@contextmanager
+def _quiet_opencv_logs():
+    """Wycisza komunikaty OpenCV na czas odczytu/zapisu właściwości kamery.
+
+    Na V4L2 OpenCV potrafi wypisywać na stderr ostrzeżenia przy próbie
+    odczytu właściwości nieobsługiwanej przez kamerę. Nieobsługiwane opcje
+    wykrywamy wcześniej, a ewentualne błędy pokazujemy w interfejsie.
+    """
+    if _cv_logging is None:
+        yield
+        return
+    try:
+        previous = _cv_logging.getLogLevel()
+        _cv_logging.setLogLevel(_cv_logging.LOG_LEVEL_SILENT)
+    except Exception:
+        yield
+        return
+    try:
+        yield
+    finally:
+        try:
+            _cv_logging.setLogLevel(previous)
+        except Exception:
+            pass
 
 
 @dataclass(frozen=True)
@@ -264,11 +298,22 @@ class CameraStream:
 
     def _run(self) -> None:
         errors: list[str] = []
+        v4l2_controls: dict[str, V4L2ControlInfo] | None = None
+        v4l2_queried = False
 
         for backend in camera_backends():
             if self._stop_event.is_set():
                 self._set_state("stopped")
                 return
+            if (
+                not v4l2_queried
+                and backend == getattr(cv2, "CAP_V4L2", None)
+            ):
+                v4l2_queried = True
+                try:
+                    v4l2_controls = query_v4l2_controls(self.index)
+                except Exception:
+                    v4l2_controls = None
 
             capture = None
             try:
@@ -284,8 +329,17 @@ class CameraStream:
                     continue
 
                 backend_name = self._capture_backend_name(capture)
+                control_ranges = (
+                    v4l2_controls
+                    if v4l2_controls and backend_kind(backend_name) == "v4l2"
+                    else None
+                )
                 controls = self._read_controls(
-                    capture, backend_name, previous=None, reset_support=True
+                    capture,
+                    backend_name,
+                    previous=None,
+                    reset_support=True,
+                    ranges=control_ranges,
                 )
 
                 first_time = time.monotonic()
@@ -304,7 +358,7 @@ class CameraStream:
                 fps_smooth = 0.0
 
                 while not self._stop_event.is_set():
-                    self._drain_commands(capture, backend_name)
+                    self._drain_commands(capture, backend_name, control_ranges)
                     ok, frame = capture.read()
                     if not ok or frame is None:
                         self._set_state("error", "Utracono sygnał z kamery. Sprawdź połączenie USB.")
@@ -374,41 +428,112 @@ class CameraStream:
         backend_name: str,
         previous: dict[str, CameraControlState] | None,
         reset_support: bool,
+        ranges: dict[str, V4L2ControlInfo] | None = None,
     ) -> dict[str, CameraControlState]:
-        """Odczytuje wartości wszystkich parametrów bez zmieniania kamery."""
+        """Odczytuje wartości parametrów; przy znanych kontrolkach V4L2 pomija brakujące."""
         states: dict[str, CameraControlState] = {}
+        kind = backend_kind(backend_name)
         for spec in ALL_SPECS:
+            info = ranges.get(spec.key) if ranges is not None else None
+            if ranges is not None and info is None:
+                states[spec.key] = CameraControlState(spec.key, None, False)
+                continue
             prop = camera_prop_id(spec)
             if prop is None:
                 states[spec.key] = CameraControlState(spec.key, None, False)
                 continue
+            min_v = info.minimum if info is not None else None
+            max_v = info.maximum if info is not None else None
+            step_v = info.step if info is not None else None
+            with _quiet_opencv_logs():
+                try:
+                    raw = float(capture.get(prop))
+                except Exception:
+                    raw = float("nan")
+            unsupported_raw = not math.isfinite(raw)
+            if not unsupported_raw:
+                if info is not None:
+                    tolerance = max(1.0, info.step)
+                    if raw < info.minimum - tolerance or raw > info.maximum + tolerance:
+                        unsupported_raw = True
+                    else:
+                        raw = max(info.minimum, min(info.maximum, raw))
+                elif kind == "v4l2" and raw < 0:
+                    unsupported_raw = True
+            if unsupported_raw:
+                states[spec.key] = CameraControlState(
+                    spec.key, None, False, min_v, max_v, step_v
+                )
+                continue
+            prev = (previous or {}).get(spec.key)
+            supported = None if (reset_support or prev is None) else prev.supported
+            states[spec.key] = CameraControlState(
+                spec.key, raw, supported, min_v, max_v, step_v
+            )
+        return states
+
+    @staticmethod
+    def _read_single_control(
+        capture,
+        backend_name: str,
+        key: str,
+        previous: CameraControlState | None,
+    ) -> CameraControlState:
+        """Odczytuje jeden parametr (np. powiązany z trybem automatycznym)."""
+        if previous is not None and previous.supported is False:
+            return previous
+        spec = BY_KEY.get(key)
+        prop = camera_prop_id(spec) if spec is not None else None
+        if prop is None:
+            return CameraControlState(key, None, False)
+        min_v = previous.minimum if previous is not None else None
+        max_v = previous.maximum if previous is not None else None
+        step_v = previous.step if previous is not None else None
+        with _quiet_opencv_logs():
             try:
                 raw = float(capture.get(prop))
             except Exception:
                 raw = float("nan")
-            if not math.isfinite(raw):
-                states[spec.key] = CameraControlState(spec.key, None, False)
-                continue
-            prev = (previous or {}).get(spec.key)
-            if reset_support or prev is None:
-                supported = None
-            else:
-                supported = prev.supported
-            states[spec.key] = CameraControlState(spec.key, raw, supported)
-        return states
+        unsupported = not math.isfinite(raw)
+        if not unsupported:
+            if min_v is not None and max_v is not None:
+                tolerance = max(1.0, step_v or 1.0)
+                if raw < min_v - tolerance or raw > max_v + tolerance:
+                    unsupported = True
+                else:
+                    raw = max(min_v, min(max_v, raw))
+            elif backend_kind(backend_name) == "v4l2" and raw < 0:
+                unsupported = True
+        if unsupported:
+            return CameraControlState(key, None, False, min_v, max_v, step_v)
+        supported = previous.supported if previous is not None else None
+        return CameraControlState(key, raw, supported, min_v, max_v, step_v)
 
     def _refresh_controls(
-        self, capture, backend_name: str, reset_support: bool = False
+        self,
+        capture,
+        backend_name: str,
+        reset_support: bool = False,
+        ranges: dict[str, V4L2ControlInfo] | None = None,
     ) -> None:
         with self._lock:
             previous = dict(self._controls)
         states = self._read_controls(
-            capture, backend_name, previous=previous, reset_support=reset_support
+            capture,
+            backend_name,
+            previous=previous,
+            reset_support=reset_support,
+            ranges=ranges,
         )
         with self._lock:
             self._controls = states
 
-    def _drain_commands(self, capture, backend_name: str) -> None:
+    def _drain_commands(
+        self,
+        capture,
+        backend_name: str,
+        ranges: dict[str, V4L2ControlInfo] | None = None,
+    ) -> None:
         """Wykonuje polecenia z kolejki w wątku posiadającym VideoCapture."""
         while True:
             try:
@@ -417,7 +542,12 @@ class CameraStream:
                 return
             try:
                 if command.kind == "refresh":
-                    self._refresh_controls(capture, backend_name, reset_support=True)
+                    self._refresh_controls(
+                        capture,
+                        backend_name,
+                        reset_support=True,
+                        ranges=ranges,
+                    )
                     command.result.append(True)
                 elif command.kind == "set":
                     command.result.append(
@@ -441,19 +571,54 @@ class CameraStream:
         prop = camera_prop_id(spec) if spec is not None else None
         if prop is None:
             return False
-        try:
-            ok = bool(capture.set(prop, float(command.value)))
-        except Exception:
-            ok = False
-        states = self._read_controls(capture, backend_name, previous=self._controls_snapshot(), reset_support=False)
+        with self._lock:
+            states = dict(self._controls)
         state = states.get(command.key)
-        if state is not None:
-            states[command.key] = CameraControlState(
-                state.key, state.raw, True if ok else False
-            )
+        if state is not None and state.supported is False:
+            return False
+
+        value = float(command.value)
+        if (
+            state is not None
+            and state.minimum is not None
+            and state.maximum is not None
+        ):
+            value = max(float(state.minimum), min(float(state.maximum), value))
+
+        with _quiet_opencv_logs():
+            try:
+                ok = bool(capture.set(prop, value))
+            except Exception:
+                ok = False
+            try:
+                raw = float(capture.get(prop))
+            except Exception:
+                raw = float("nan")
+
+        min_v = state.minimum if state is not None else None
+        max_v = state.maximum if state is not None else None
+        step_v = state.step if state is not None else None
+        readback_ok = math.isfinite(raw)
+        if readback_ok:
+            if min_v is not None and max_v is not None:
+                tolerance = max(1.0, step_v or 1.0)
+                if raw < min_v - tolerance or raw > max_v + tolerance:
+                    readback_ok = False
+                else:
+                    raw = max(min_v, min(max_v, raw))
+            elif backend_kind(backend_name) == "v4l2" and raw < 0:
+                readback_ok = False
+        if not readback_ok:
+            raw = state.raw if state is not None else None
+            supported = False
+        else:
+            supported = bool(ok)
+        states[command.key] = CameraControlState(
+            command.key, raw, supported, min_v, max_v, step_v
+        )
         with self._lock:
             self._controls = states
-        return ok
+        return bool(ok and readback_ok)
 
     def _apply_toggle_command(
         self, capture, backend_name: str, command: _CameraCommand
@@ -462,39 +627,56 @@ class CameraStream:
         prop = camera_prop_id(spec) if spec is not None else None
         if prop is None:
             return False
+        with self._lock:
+            states = dict(self._controls)
+        state = states.get(command.key)
+        if state is not None and state.supported is False:
+            return False
 
         matched = False
         last_raw: float | None = None
-        for candidate in toggle_candidates(command.key, command.enabled, backend_name):
-            try:
-                wrote = bool(capture.set(prop, float(candidate)))
-            except Exception:
-                wrote = False
-            try:
-                raw = float(capture.get(prop))
-            except Exception:
-                raw = float("nan")
-            if math.isfinite(raw):
-                last_raw = raw
-            if wrote and math.isfinite(raw):
-                state_ok = decode_toggle(command.key, raw, backend_name) == command.enabled
-                value_ok = abs(raw - candidate) <= 0.05
-                if state_ok or value_ok:
-                    matched = True
-                    break
+        with _quiet_opencv_logs():
+            for candidate in toggle_candidates(
+                command.key, command.enabled, backend_name
+            ):
+                try:
+                    wrote = bool(capture.set(prop, float(candidate)))
+                except Exception:
+                    wrote = False
+                try:
+                    raw = float(capture.get(prop))
+                except Exception:
+                    raw = float("nan")
+                if math.isfinite(raw):
+                    last_raw = raw
+                if wrote and math.isfinite(raw):
+                    state_ok = (
+                        decode_toggle(command.key, raw, backend_name) == command.enabled
+                    )
+                    value_ok = abs(raw - candidate) <= 0.05
+                    if state_ok or value_ok:
+                        matched = True
+                        break
 
-        states = self._read_controls(capture, backend_name, previous=self._controls_snapshot(), reset_support=False)
-        state = states.get(command.key)
-        if state is not None:
-            states[command.key] = CameraControlState(
-                state.key,
-                last_raw if last_raw is not None else state.raw,
-                matched,
+        if state is None:
+            state = CameraControlState(command.key)
+        states[command.key] = CameraControlState(
+            command.key,
+            last_raw if last_raw is not None else state.raw,
+            matched,
+            state.minimum,
+            state.maximum,
+            state.step,
+        )
+        linked_key = {
+            "auto_exposure": "exposure",
+            "auto_wb": "wb_temperature",
+            "autofocus": "focus",
+        }.get(command.key)
+        if linked_key and linked_key in states:
+            states[linked_key] = self._read_single_control(
+                capture, backend_name, linked_key, states[linked_key]
             )
         with self._lock:
             self._controls = states
         return matched
-
-    def _controls_snapshot(self) -> dict[str, CameraControlState]:
-        with self._lock:
-            return dict(self._controls)

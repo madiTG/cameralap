@@ -41,6 +41,9 @@ class CameraControlState:
     key: str
     raw: float | None = None
     supported: bool | None = None  # None = jeszcze nie testowano
+    minimum: float | None = None  # rzeczywisty zakres z V4L2 (gdy znany)
+    maximum: float | None = None
+    step: float | None = None
 
 
 SCALE_SPECS: tuple[CameraControlSpec, ...] = (
