@@ -1796,14 +1796,25 @@ class CameraLapApp:
         if self._fps_mismatch_warned or snap.fps <= 0.0:
             return
         requested = int(self.profile.camera_fps)
-        if requested < 45:
+        if requested < 20:
             return
         if snap.fps < requested * 0.8:
             self._fps_mismatch_warned = True
-            message = (
-                f"Kamera działa z ~{snap.fps:.0f} FPS, mimo żądania {requested} FPS. "
-                "Sprawdź tryb kamery lub wybierz niższą wartość FPS."
+            auto_state = snap.controls.get("auto_exposure")
+            auto_on = auto_state is not None and decode_toggle(
+                "auto_exposure", auto_state.raw, snap.backend_name
             )
+            if snap.backend_name == "V4L2" and auto_on:
+                message = (
+                    f"Kamera działa z ~{snap.fps:.0f} FPS, mimo żądania {requested} FPS. "
+                    "Winna jest autoekspozycja w słabym świetle — wyłącz Auto ekspozycję "
+                    "i ustaw Ekspozycję ręcznie (np. 200–300)."
+                )
+            else:
+                message = (
+                    f"Kamera działa z ~{snap.fps:.0f} FPS, mimo żądania {requested} FPS. "
+                    "Sprawdź tryb kamery lub wybierz niższą wartość FPS."
+                )
             self.camera_controls_status_var.set(message)
             self.set_status(message, "warn")
 
@@ -2064,7 +2075,17 @@ class CameraLapApp:
         if ok:
             self._camera_toggle_states[key] = enabled
             text = "włączone" if enabled else "wyłączone"
-            self.camera_controls_status_var.set(f"{spec.label}: {text}")
+            status_text = f"{spec.label}: {text}"
+            if (
+                key == "auto_exposure"
+                and not enabled
+                and self._camera_snapshot.backend_name == "V4L2"
+            ):
+                status_text = (
+                    "Auto ekspozycja: wyłączona (ręczna). Ustaw Ekspozycję "
+                    "ok. 200–300, aby zachować 30 FPS i rozjaśnić obraz."
+                )
+            self.camera_controls_status_var.set(status_text)
             self._log_camera_control_change(spec.label, text)
             self._sync_camera_controls_from_stream_now()
         else:

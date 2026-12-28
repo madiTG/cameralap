@@ -469,13 +469,20 @@ Przykładowy fragment raportu:
   na pierwsze okno pomiaru (0,5 s). Na Ubuntu sprawdź przyciskiem **Tryby
   kamery (V4L2)** w zakładce **Kamera**, czy tryb 1280x720 ma MJPG i 30 FPS;
   od 20 FPS aplikacja wymusza MJPG. Jeśli tryb ma 30 FPS, a aplikacja pokazuje
-  ~15 FPS (format MJPG, kompresowany), uruchom bez otwartej aplikacji
-  `.venv/bin/python diagnostyka_kamery.py`: porówna on surowe przechwytywanie
-  OpenCV z buforami domyślnym/1/2/4 i ścieżkę `CameraStream`. Jeśli kamera jest
-  za hubem USB 2.0, podłącz ją bezpośrednio do portu USB. Ciemny obraz przy
-  działającym podglądzie to zwykle zbyt niska ręczna ekspozycja lub zbyt duży
-  gain — włącz **Auto ekspozycję** albo zwiększ ekspozycję w zakładce
-  **Kamera**.
+  ~15 FPS (format MJPG, kompresowany), to zwykle **autoekspozycja w słabym
+  świetle**: kamera wydłuża ekspozycję kosztem połowy klatek (tryb nadal
+  raportuje 30 FPS, a kontrola `auto_exposure` ma wartość 3 = auto). W zakładce
+  **Kamera** odznacz **Auto ekspozycję** — aplikacja przełączy kamerę na tryb
+  ręczny i jawnie zapisze aktualną ekspozycję (na V4L2 to od razu przywraca
+  ~30 FPS) — a potem ustaw **Ekspozycję** na ok. 200–300 (20–30 ms; przy
+  30 FPS maksymalna ekspozycja to ~33 ms), **Jasność** na 0 i doświetl scenę.
+  Diagnostyka strumienia pokaże wtedy ostrzeżenie o niskim FPS przy
+  autoekspozycji. Test auto/ręcznej ekspozycji można też wykonać skryptem
+  `.venv/bin/python diagnostyka_kamery.py` (bez otwartej aplikacji). Jeśli
+  kamera jest za hubem USB 2.0, podłącz ją bezpośrednio do portu USB. Ciemny
+  obraz przy działającym podglądzie to zwykle zbyt niska ręczna ekspozycja
+  lub zbyt duży gain — zwiększ ekspozycję (do ~300 przy 30 FPS) lub doświetl
+  scenę.
 - **Błędy V4L2 przy przesuwaniu suwaków na Ubuntu** (np. `VIDIOC_S_CTRL:
   Invalid argument`, `Unsupported property`, `VIDIOC_G_CTRL`). Aplikacja
   wykrywa dostępne kontrolki i ich zakresy natywnie przez `VIDIOC_QUERYCTRL`,

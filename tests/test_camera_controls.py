@@ -15,6 +15,7 @@ from cameralap.camera_controls import (
     BY_KEY,
     KIND_SCALE,
     KIND_TOGGLE,
+    CameraControlState,
     backend_kind,
     camera_prop_id,
     clamp_scale_value,
@@ -411,6 +412,12 @@ class CameraStreamControlsTests(unittest.TestCase):
                 self.assertIn(cv2.CAP_PROP_EXPOSURE, capture.get_calls)
                 self.assertNotIn(cv2.CAP_PROP_WB_TEMPERATURE, capture.get_calls)
                 self.assertLessEqual(len(capture.get_calls), 3)
+                # W90 na V4L2 potrzebuje jawnego zapisu ekspozycji po
+                # wyłączeniu autoekspozycji, inaczej zostaje na 15 FPS.
+                self.assertIn(
+                    (cv2.CAP_PROP_EXPOSURE, 156.0),
+                    capture.set_calls,
+                )
 
                 # Odczyt z przycisku również pomija nieobsługiwane kontrolki
                 capture.get_calls.clear()
@@ -815,6 +822,26 @@ class StreamDiagnosticsTests(unittest.TestCase):
         self.assertIn("format: MJPG", text)
         self.assertIn("strumień: kompresowany", text)
         self.assertNotIn("Mb/s", text)
+
+    def test_diagnostics_warns_about_auto_exposure_on_low_fps_v4l2(self):
+        snap = camera_module.CameraSnapshot(
+            None,
+            1,
+            "live",
+            "",
+            15.0,
+            1280,
+            720,
+            controls={
+                "auto_exposure": CameraControlState("auto_exposure", 3.0, True)
+            },
+            fourcc="MJPG",
+            backend_name="V4L2",
+            negotiated_fps=30.0,
+        )
+        text = camera_module.format_stream_diagnostics(snap, 30.0)
+        self.assertIn("autoekspozycji", text)
+        self.assertIn("wyłącz Auto ekspozycję", text)
 
     def test_diagnostics_connecting(self):
         snap = camera_module.CameraSnapshot(

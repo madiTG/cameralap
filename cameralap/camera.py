@@ -154,6 +154,21 @@ def format_stream_diagnostics(snap: CameraSnapshot, requested_fps: float) -> str
             parts.append("strumień: nieznany")
         else:
             parts.append("strumień: brak informacji o formacie")
+        if (
+            snap.fps > 0.0
+            and snap.negotiated_fps > 0.0
+            and snap.fps < snap.negotiated_fps * 0.75
+        ):
+            exp_state = snap.controls.get("auto_exposure")
+            auto_on = exp_state is not None and decode_toggle(
+                "auto_exposure", exp_state.raw, snap.backend_name
+            )
+            if auto_on and backend_kind(snap.backend_name) == "v4l2":
+                parts.append(
+                    "uwaga: niski FPS przy autoekspozycji — wyłącz Auto ekspozycję"
+                )
+            else:
+                parts.append("uwaga: FPS niższy od trybu (światło/USB)")
         return "Diagnostyka: " + " | ".join(parts)
     if snap.state == "connecting":
         backend = f" ({snap.backend_name})" if snap.backend_name else ""
@@ -1006,6 +1021,32 @@ class CameraStream:
             state.maximum,
             state.step,
         )
+        if (
+            matched
+            and command.key == "auto_exposure"
+            and not command.enabled
+            and backend_kind(backend_name) == "v4l2"
+        ):
+            # Na V4L2 (np. Xiaomi W90) samo wyłączenie autoekspozycji nie
+            # zawsze przełącza kamerę na 30 FPS — trzeba jawnie zapisać
+            # aktualną wartość ekspozycji, żeby wynegocjować tryb ręczny.
+            exp_spec = BY_KEY.get("exposure")
+            exp_prop = camera_prop_id(exp_spec) if exp_spec is not None else None
+            if exp_prop is not None:
+                exp_state = states.get("exposure")
+                current_exp = exp_state.raw if exp_state is not None else None
+                if current_exp is None:
+                    with _quiet_opencv_logs():
+                        try:
+                            current_exp = float(capture.get(exp_prop))
+                        except Exception:
+                            current_exp = float("nan")
+                if current_exp is not None and math.isfinite(float(current_exp)):
+                    with _quiet_opencv_logs():
+                        try:
+                            capture.set(exp_prop, float(current_exp))
+                        except Exception:
+                            pass
         linked_key = {
             "auto_exposure": "exposure",
             "auto_wb": "wb_temperature",
