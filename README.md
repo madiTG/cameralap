@@ -371,8 +371,10 @@ Przykładowy fragment raportu:
   Skrypt zapisuje `diagnostyka_kamery.txt` w katalogu repozytorium: listę
   wszystkich `/dev/video*` z nazwami i formatami, wersje systemu/OpenCV, tryby
   V4L2 wybranej kamery, kontrolki, pomiary surowego FPS dla MJPG 1280x720
-  i 1920x1080 z buforem domyślnym/1/2/4 oraz test `CameraStream` (ścieżka
-  aplikacji bez GUI). Domyślnie skrypt sam wybiera kamerę, której nazwa zawiera
+  i 1920x1080 z buforem domyślnym/1/2/4, test auto/ręcznej ekspozycji
+  (sprawdza, czy autoekspozycja w słabym świetle nie zrzuca FPS 30 → 15) oraz
+  test `CameraStream` (ścieżka aplikacji bez GUI). Domyślnie skrypt sam wybiera
+  kamerę, której nazwa zawiera
   `W90`/`Xiaomi`/`Imilab` (np. zamiast wbudowanej kamery laptopa HP); można też
   wymusić indeks przez `--index N` i zapisać wynik do innego pliku
   (`--output diagnostyka_w90.txt`). Plik można od razu Commitować i wypchnąć

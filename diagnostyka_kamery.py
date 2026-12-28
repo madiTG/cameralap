@@ -17,6 +17,7 @@ przez git:
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import platform
 import re
@@ -326,6 +327,117 @@ def raw_capture_test(
     return lines
 
 
+def _safe_get(cap, prop) -> float | None:
+    try:
+        return float(cap.get(prop))
+    except Exception:
+        return None
+
+
+def _fmt_float(value) -> str:
+    if value is None or not math.isfinite(value):
+        return "?"
+    return f"{value:.1f}"
+
+
+def _measure_fps(cap, seconds: float) -> float:
+    for _ in range(5):
+        cap.read()
+    start = time.monotonic()
+    frames = 0
+    while time.monotonic() - start < seconds:
+        ok, frame = cap.read()
+        if ok and frame is not None:
+            frames += 1
+        else:
+            time.sleep(0.005)
+    elapsed = time.monotonic() - start
+    return frames / elapsed if elapsed > 0 else 0.0
+
+
+def exposure_fps_test(
+    index: int,
+    backend: int | None,
+    width: int,
+    height: int,
+    requested_fps: int,
+    seconds: float,
+) -> list[str]:
+    """Sprawdza, czy automatyczna ekspozycja nie ogranicza FPS (30 -> 15)."""
+    lines: list[str] = []
+    cap = None
+    orig_auto: float | None = None
+    orig_exp: float | None = None
+    try:
+        cap = (
+            cv2.VideoCapture(index, backend)
+            if backend is not None
+            else cv2.VideoCapture(index)
+        )
+        if not cap.isOpened():
+            return ["  OPEN FAILED — nie można otworzyć kamery"]
+        fourcc = cv2.VideoWriter_fourcc(*"MJPG")
+        cap.set(cv2.CAP_PROP_FOURCC, fourcc)
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        cap.set(cv2.CAP_PROP_FOURCC, fourcc)
+        cap.set(cv2.CAP_PROP_FPS, requested_fps)
+        orig_auto = _safe_get(cap, cv2.CAP_PROP_AUTO_EXPOSURE)
+        orig_exp = _safe_get(cap, cv2.CAP_PROP_EXPOSURE)
+        fps = _measure_fps(cap, seconds)
+        lines.append(
+            f"  stan wyjściowy (auto): auto_exp={_fmt_float(orig_auto)} "
+            f"exposure={_fmt_float(orig_exp)} -> {fps:.1f} FPS"
+        )
+
+        cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 1.0)
+        time.sleep(0.25)
+        fps = _measure_fps(cap, seconds)
+        lines.append(
+            "  AUTO_EXPOSURE=1 (ręczny): "
+            f"auto_exp={_fmt_float(_safe_get(cap, cv2.CAP_PROP_AUTO_EXPOSURE))} "
+            f"exposure={_fmt_float(_safe_get(cap, cv2.CAP_PROP_EXPOSURE))} "
+            f"-> {fps:.1f} FPS"
+        )
+
+        exposures: list[float] = []
+        if orig_exp is not None and math.isfinite(orig_exp):
+            exposures.append(orig_exp)
+        for value in (100.0, 200.0, 300.0):
+            if not any(abs(existing - value) < 1.0 for existing in exposures):
+                exposures.append(value)
+        for value in exposures:
+            cap.set(cv2.CAP_PROP_EXPOSURE, float(value))
+            time.sleep(0.15)
+            fps = _measure_fps(cap, seconds)
+            lines.append(
+                f"  ręczny exposure={_fmt_float(_safe_get(cap, cv2.CAP_PROP_EXPOSURE))}"
+                f" (żądane {value:.0f}) -> {fps:.1f} FPS"
+            )
+    except Exception as exc:
+        lines.append(f"  ERROR: {type(exc).__name__}: {exc}")
+    finally:
+        if cap is not None:
+            try:
+                if orig_exp is not None and math.isfinite(orig_exp):
+                    cap.set(cv2.CAP_PROP_EXPOSURE, float(orig_exp))
+                if orig_auto is not None and math.isfinite(orig_auto):
+                    cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, float(orig_auto))
+                time.sleep(0.1)
+                lines.append(
+                    "  przywrócono: "
+                    f"auto_exp={_fmt_float(_safe_get(cap, cv2.CAP_PROP_AUTO_EXPOSURE))} "
+                    f"exposure={_fmt_float(_safe_get(cap, cv2.CAP_PROP_EXPOSURE))}"
+                )
+            except Exception:
+                pass
+            try:
+                cap.release()
+            except Exception:
+                pass
+    return lines
+
+
 def camera_stream_test(
     index: int, width: int, height: int, fps: int, seconds: float
 ) -> list[str]:
@@ -458,6 +570,18 @@ def main() -> int:
                 report.line("")
                 time.sleep(0.3)
 
+            if sys.platform.startswith("linux"):
+                report.line("=== TEST AUTO/MANUAL EKSPOZYCJI (V4L2, 1280x720 MJPG@30) ===")
+                report.line(
+                    "Sprawdza, czy automatyczna ekspozycja nie ogranicza FPS "
+                    "(typowo 30 -> 15 w słabym świetle)."
+                )
+                for line in exposure_fps_test(
+                    index, backend, 1280, 720, 30, min(seconds, 2.0)
+                ):
+                    report.line(line)
+                report.line("")
+
             report.line("=== TEST ŚCIEŻKI APLIKACJI (CameraStream, bez GUI) ===")
             report.line("[A] 1280x720 MJPG@30")
             for line in camera_stream_test(index, 1280, 720, 30, seconds):
@@ -477,6 +601,11 @@ def main() -> int:
                     "kamery/sterownika.")
         report.line("- Jeśli surowy test daje ~30 FPS, a CameraStream/aplikacja ~15 FPS, "
                     "problemem jest obciążenie CPU lub pętla aplikacji.")
+        report.line("- Jeśli w teście AUTO/MANUAL EKSPOZYCJI tryb ręczny "
+                    "(AUTO_EXPOSURE=1) daje ~30 FPS, a automatyczny ~15 FPS, winna "
+                    "jest automatyczna ekspozycja w słabym świetle: wyłącz w "
+                    "aplikacji Auto ekspozycję i ustaw ręcznie Ekspozycję "
+                    "(np. 150-300) albo doświetl scenę.")
         report.line("- Jeśli w sekcji URZĄDZENIA /dev/video* jest inna kamera "
                     "(np. Xiaomi W90) pod innym indeksem, uruchom ponownie: "
                     "'.venv/bin/python diagnostyka_kamery.py --index N "
