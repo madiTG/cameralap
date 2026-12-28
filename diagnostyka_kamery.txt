@@ -1,55 +1,70 @@
 CAMERA LAP - DIAGNOSTYKA KAMERY
 ============================================================
-Data             : 2026-12-28 16:39:43
+Data             : 2026-12-28 16:56:33
 System           : Linux-7.0.0-44-generic-x86_64-with-glibc2.43
 Python           : 3.14.4 (/home/justyna/cameralap/.venv/bin/python3)
 OpenCV           : 4.14.0
 CPU              : Intel(R) Core(TM) i5-4300U CPU @ 1.90GHz
 Rdzenie CPU      : 4
-Obciążenie       : 0.48 1.27 1.56 4/1163 21624
+Obciążenie       : 1.09 0.81 0.98 6/1202 22265
 Katalog repo     : /home/justyna/cameralap
 /dev/video*      : /dev/video0, /dev/video1, /dev/video2, /dev/video3, /dev/video4
-Indeks kamery    : 0
-Nazwa kamery     : HP HD Webcam: HP HD Webcam
+Indeks kamery    : 2 (automatycznie: pierwsza zewnętrzna kamera (USB Camera: USB Camera))
+Nazwa kamery     : USB Camera: USB Camera
 
 UWAGA: uruchom bez otwartej aplikacji Camera Lap.
 
+=== URZĄDZENIA /dev/video* ===
+  video0: HP HD Webcam: HP HD Webcam [YUYV, MJPG]
+  video1: HP HD Webcam: HP HD Webcam [brak trybów przechwytywania (np. węzeł metadanych)]
+  video2: USB Camera: USB Camera [MJPG, YUYV]
+  video3: USB Camera: USB Camera [brak trybów przechwytywania (np. węzeł metadanych)]
+  video4: OnePlus Webcam [brak trybów przechwytywania (np. węzeł metadanych)]
+
 === TRYBY KAMERY (V4L2) ===
-  YUYV:
-    640x480: 30, 20, 15, 10, 5 fps
-    160x120: 30, 20, 15, 10, 5 fps
-    176x144: 30, 20, 15, 10, 5 fps
-    320x180: 30, 20, 15, 10, 5 fps
-    320x240: 30, 20, 15, 10, 5 fps
-    352x288: 30, 20, 15, 10, 5 fps
-    424x240: 30, 20, 15, 10, 5 fps
-    640x360: 30, 20, 15, 10, 5 fps
-    848x480: 10, 5 fps
-    960x540: 10, 5 fps
-    1280x720: 10, 5 fps
   MJPG:
-    640x480: 30, 20, 15, 10, 5 fps
-    160x120: 30, 20, 15, 10, 5 fps
-    176x144: 30, 20, 15, 10, 5 fps
-    320x180: 30, 20, 15, 10, 5 fps
-    320x240: 30, 20, 15, 10, 5 fps
-    352x288: 30, 20, 15, 10, 5 fps
-    424x240: 30, 20, 15, 10, 5 fps
-    640x360: 30, 20, 15, 10, 5 fps
-    848x480: 30, 20, 15, 10, 5 fps
-    960x540: 30, 20, 15, 10, 5 fps
-    1280x720: 30, 20, 15, 10, 5 fps
+    1920x1080: 30, 25, 20, 15, 10, 5 fps
+    1280x960: 30, 25, 20, 15, 10, 5 fps
+    1280x720: 30, 25, 20, 15, 10, 5 fps
+    1024x576: 30, 25, 20, 15, 10, 5 fps
+    960x540: 30, 25, 20, 15, 10, 5 fps
+    848x480: 30, 25, 20, 15, 10, 5 fps
+    800x600: 30, 25, 20, 15, 10, 5 fps
+    640x480: 30, 25, 20, 15, 10, 5 fps
+    640x360: 30, 25, 20, 15, 10, 5 fps
+    352x288: 30, 25, 20, 15, 10, 5 fps
+    320x240: 30, 25, 20, 15, 10, 5 fps
+    176x144: 30, 25, 20, 15, 10, 5 fps
+    160x120: 30, 25, 20, 15, 10, 5 fps
+    1920x1080: 30, 25, 20, 15, 10, 5 fps
+  YUYV:
+    1920x1080: 5 fps
+    1280x720: 10 fps
+    1024x576: 10, 5 fps
+    960x540: 10, 5 fps
+    848x480: 10 fps
+    800x600: 10, 5 fps
+    640x480: 25, 20, 15, 10, 5 fps
+    640x360: 25, 20, 15, 10, 5 fps
+    352x288: 25, 20, 15, 10, 5 fps
+    320x240: 25, 20, 15, 10, 5 fps
+    176x144: 25, 20, 15, 10, 5 fps
+    160x120: 25, 20, 15, 10, 5 fps
+    1920x1080: 5 fps
 
 === KONTROLKI V4L2 (dostępne zakresy) ===
-  exposure       : min=50 max=10000 step=1 default=166
-  wb_temperature : min=2800 max=6500 step=10 default=4600
+  focus          : min=1 max=1023 step=1 default=200
+  exposure       : min=1 max=5000 step=1 default=157
+  gain           : min=0 max=100 step=1 default=0
+  wb_temperature : min=2800 max=6500 step=1 default=4600
   brightness     : min=-64 max=64 step=1 default=0
-  contrast       : min=0 max=64 step=1 default=32
+  contrast       : min=0 max=64 step=1 default=30
   saturation     : min=0 max=128 step=1 default=64
-  sharpness      : min=0 max=5 step=1 default=2
+  sharpness      : min=0 max=6 step=1 default=3
   gamma          : min=72 max=500 step=1 default=100
   auto_exposure  : min=0 max=3 step=1 default=3
   auto_wb        : min=0 max=1 step=1 default=1
+  autofocus      : min=0 max=1 step=1 default=0
 
 === TESTY SUROWEGO PRZECHWYTYWANIA (czysty OpenCV, V4L2) ===
 Każdy test otwiera kamerę od nowa i czyta klatki przez 3.0 s.
@@ -57,63 +72,64 @@ Każdy test otwiera kamerę od nowa i czyta klatki przez 3.0 s.
 [1] 1280x720 MJPG@30 bufor=domyślny
   set: FOURCC=True W=True H=True FOURCC2=True FPS=True
   get: 1280x720 fourcc=MJPG fps_prop=30.0 bufor=4
-  ctrl: exposure=166.00, auto_exp=3.00, gain=-1.00, wb=4600.00, auto_wb=1.00, focus=-1.00, autofocus=-1.00, brightness=0.00
-  WYNIK: 15.5 FPS (47 klatek / 3.03 s), błędy odczytu: 0, jasność: 120.7
+  ctrl: exposure=52.00, auto_exp=3.00, gain=0.00, wb=4600.00, auto_wb=1.00, focus=200.00, autofocus=1.00, brightness=-15.00
+  WYNIK: 14.4 FPS (44 klatek / 3.05 s), błędy odczytu: 0, jasność: 103.2
 
 [2] 1280x720 MJPG@30 bufor=1
   set: FOURCC=True W=True H=True FOURCC2=True FPS=True BUF=True
   get: 1280x720 fourcc=MJPG fps_prop=30.0 bufor=1
-  ctrl: exposure=166.00, auto_exp=3.00, gain=-1.00, wb=4600.00, auto_wb=1.00, focus=-1.00, autofocus=-1.00, brightness=0.00
-  WYNIK: 15.0 FPS (46 klatek / 3.07 s), błędy odczytu: 0, jasność: 122.5
+  ctrl: exposure=52.00, auto_exp=3.00, gain=0.00, wb=4600.00, auto_wb=1.00, focus=200.00, autofocus=1.00, brightness=-15.00
+  WYNIK: 14.6 FPS (44 klatek / 3.01 s), błędy odczytu: 0, jasność: 94.3
 
 [3] 1280x720 MJPG@30 bufor=2
   set: FOURCC=True W=True H=True FOURCC2=True FPS=True BUF=True
   get: 1280x720 fourcc=MJPG fps_prop=30.0 bufor=2
-  ctrl: exposure=166.00, auto_exp=3.00, gain=-1.00, wb=4600.00, auto_wb=1.00, focus=-1.00, autofocus=-1.00, brightness=0.00
-  WYNIK: 15.0 FPS (45 klatek / 3.01 s), błędy odczytu: 0, jasność: 118.4
+  ctrl: exposure=52.00, auto_exp=3.00, gain=0.00, wb=4600.00, auto_wb=1.00, focus=200.00, autofocus=1.00, brightness=-15.00
+  WYNIK: 15.1 FPS (46 klatek / 3.06 s), błędy odczytu: 0, jasność: 95.3
 
 [4] 1280x720 MJPG@30 bufor=4
   set: FOURCC=True W=True H=True FOURCC2=True FPS=True BUF=True
   get: 1280x720 fourcc=MJPG fps_prop=30.0 bufor=4
-  ctrl: exposure=166.00, auto_exp=3.00, gain=-1.00, wb=4600.00, auto_wb=1.00, focus=-1.00, autofocus=-1.00, brightness=0.00
-  WYNIK: 15.0 FPS (46 klatek / 3.06 s), błędy odczytu: 0, jasność: 119.0
+  ctrl: exposure=52.00, auto_exp=3.00, gain=0.00, wb=4600.00, auto_wb=1.00, focus=200.00, autofocus=1.00, brightness=-15.00
+  WYNIK: 15.1 FPS (46 klatek / 3.05 s), błędy odczytu: 0, jasność: 94.1
 
 [5] 1920x1080 MJPG@30 bufor=domyślny
   set: FOURCC=True W=True H=True FOURCC2=True FPS=True
-  get: 1280x720 fourcc=MJPG fps_prop=30.0 bufor=4
-  ctrl: exposure=166.00, auto_exp=3.00, gain=-1.00, wb=4600.00, auto_wb=1.00, focus=-1.00, autofocus=-1.00, brightness=0.00
-  WYNIK: 15.0 FPS (46 klatek / 3.06 s), błędy odczytu: 0, jasność: 118.9
+  get: 1920x1080 fourcc=MJPG fps_prop=30.0 bufor=4
+  ctrl: exposure=52.00, auto_exp=3.00, gain=0.00, wb=4600.00, auto_wb=1.00, focus=200.00, autofocus=1.00, brightness=-15.00
+  WYNIK: 15.1 FPS (46 klatek / 3.06 s), błędy odczytu: 0, jasność: 94.0
 
 [6] 1920x1080 MJPG@30 bufor=1
   set: FOURCC=True W=True H=True FOURCC2=True FPS=True BUF=True
-  get: 1280x720 fourcc=MJPG fps_prop=30.0 bufor=1
-  ctrl: exposure=166.00, auto_exp=3.00, gain=-1.00, wb=4600.00, auto_wb=1.00, focus=-1.00, autofocus=-1.00, brightness=0.00
-  WYNIK: 15.0 FPS (46 klatek / 3.06 s), błędy odczytu: 0, jasność: 119.1
+  get: 1920x1080 fourcc=MJPG fps_prop=30.0 bufor=1
+  ctrl: exposure=52.00, auto_exp=3.00, gain=0.00, wb=4600.00, auto_wb=1.00, focus=200.00, autofocus=1.00, brightness=-15.00
+  WYNIK: 15.0 FPS (45 klatek / 3.01 s), błędy odczytu: 0, jasność: 93.9
 
 [7] 1920x1080 MJPG@30 bufor=4
   set: FOURCC=True W=True H=True FOURCC2=True FPS=True BUF=True
-  get: 1280x720 fourcc=MJPG fps_prop=30.0 bufor=4
-  ctrl: exposure=166.00, auto_exp=3.00, gain=-1.00, wb=4600.00, auto_wb=1.00, focus=-1.00, autofocus=-1.00, brightness=0.00
-  WYNIK: 15.0 FPS (46 klatek / 3.06 s), błędy odczytu: 0, jasność: 118.7
+  get: 1920x1080 fourcc=MJPG fps_prop=30.0 bufor=4
+  ctrl: exposure=52.00, auto_exp=3.00, gain=0.00, wb=4600.00, auto_wb=1.00, focus=200.00, autofocus=1.00, brightness=-15.00
+  WYNIK: 15.1 FPS (46 klatek / 3.05 s), błędy odczytu: 0, jasność: 94.0
 
 [8] 640x480 MJPG@30 bufor=domyślny
   set: FOURCC=True W=True H=True FOURCC2=True FPS=True
   get: 640x480 fourcc=MJPG fps_prop=30.0 bufor=4
-  ctrl: exposure=166.00, auto_exp=3.00, gain=-1.00, wb=4600.00, auto_wb=1.00, focus=-1.00, autofocus=-1.00, brightness=0.00
-  WYNIK: 15.1 FPS (46 klatek / 3.05 s), błędy odczytu: 0, jasność: 118.4
+  ctrl: exposure=52.00, auto_exp=3.00, gain=0.00, wb=4600.00, auto_wb=1.00, focus=200.00, autofocus=1.00, brightness=-15.00
+  WYNIK: 15.1 FPS (46 klatek / 3.06 s), błędy odczytu: 0, jasność: 91.6
 
 === TEST ŚCIEŻKI APLIKACJI (CameraStream, bez GUI) ===
 [A] 1280x720 MJPG@30
-  backend=V4L2 1280x720 format=MJPG tryb=30.0 FPS_aplikacji=15.1 seq_fps=15.0 jasność=120.0
+  backend=V4L2 1280x720 format=MJPG tryb=30.0 FPS_aplikacji=15.1 seq_fps=15.0 jasność=94.1
 
 === TEST ŚCIEŻKI APLIKACJI (CameraStream, 1920x1080) ===
 [B] 1920x1080 MJPG@30
-  backend=V4L2 1280x720 format=MJPG tryb=30.0 FPS_aplikacji=15.1 seq_fps=15.0 jasność=115.7
+  backend=V4L2 1920x1080 format=MJPG tryb=30.0 FPS_aplikacji=14.7 seq_fps=15.0 jasność=93.6
 
 === JAK CZYTAĆ WYNIKI ===
 - Jeśli bufor=domyślny/4 daje ~30 FPS, a bufor=1 daje ~15 FPS, winny jest CAP_PROP_BUFFERSIZE=1 w aplikacji.
 - Jeśli wszystkie testy MJPG dają ~15 FPS przy trybie 30, sprawdź światło/autoekspozycję oraz port USB; to ograniczenie kamery/sterownika.
 - Jeśli surowy test daje ~30 FPS, a CameraStream/aplikacja ~15 FPS, problemem jest obciążenie CPU lub pętla aplikacji.
+- Jeśli w sekcji URZĄDZENIA /dev/video* jest inna kamera (np. Xiaomi W90) pod innym indeksem, uruchom ponownie: '.venv/bin/python diagnostyka_kamery.py --index N --output diagnostyka_w90.txt'.
 
 Zapisano wynik: /home/justyna/cameralap/diagnostyka_kamery.txt
 Aby przesłać wynik na drugi laptop:
