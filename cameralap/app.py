@@ -2374,6 +2374,13 @@ class CameraLapApp:
                 self.camera_info_var.set(
                     f"Kamera {self._camera_index_connected}: łączenie..."
                 )
+            elif snap.backend_name:
+                backend_text = (
+                    f"Kamera {self._camera_index_connected}: "
+                    f"łączenie ({snap.backend_name})..."
+                )
+                if self.camera_info_var.get() != backend_text:
+                    self.camera_info_var.set(backend_text)
             return
 
         if snap.state != "live":

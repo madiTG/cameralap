@@ -96,7 +96,7 @@ class FakeVideoCapture:
 
     def read(self):
         time.sleep(0.004)
-        return True, np.zeros((48, 64, 3), dtype=np.uint8)
+        return True, np.full((48, 64, 3), 48, dtype=np.uint8)
 
     def release(self):
         self.released = True
@@ -463,6 +463,148 @@ class CameraStreamControlsTests(unittest.TestCase):
             self.assertIn((cv2.CAP_PROP_FPS, 30.0), capture30.set_calls)
         finally:
             stream30.stop()
+
+    def test_v4l2_30fps_requests_mjpg(self):
+        FakeVideoCapture.backend_name_class = "V4L2"
+        with mock.patch.object(camera_module.cv2, "VideoCapture", FakeVideoCapture):
+            stream = camera_module.CameraStream(0, fps=30.0)
+            stream.start()
+            try:
+                self._wait_live(stream)
+                capture = FakeVideoCapture.instances[-1]
+                mjpg = float(cv2.VideoWriter_fourcc(*"MJPG"))
+                self.assertIn((cv2.CAP_PROP_FOURCC, mjpg), capture.set_calls)
+                self.assertIn((cv2.CAP_PROP_FPS, 30.0), capture.set_calls)
+            finally:
+                stream.stop()
+
+    def test_msmf_passes_format_in_constructor_params(self):
+        with mock.patch.object(
+            camera_module.cv2, "VideoCapture", return_value=mock.Mock()
+        ) as ctor:
+            stream = camera_module.CameraStream(0, fps=30.0)
+            stream._open_capture(cv2.CAP_MSMF)
+            self.assertEqual(
+                ctor.call_args,
+                mock.call(
+                    0,
+                    cv2.CAP_MSMF,
+                    [cv2.CAP_PROP_FRAME_WIDTH, 1280],
+                ),
+            )
+            stream90 = camera_module.CameraStream(0, fps=90.0)
+            stream90._open_capture(cv2.CAP_MSMF)
+            self.assertEqual(
+                ctor.call_args,
+                mock.call(
+                    0,
+                    cv2.CAP_MSMF,
+                    [cv2.CAP_PROP_FRAME_WIDTH, 1280, cv2.CAP_PROP_FPS, 90],
+                ),
+            )
+
+    def test_msmf_configure_does_not_touch_properties(self):
+        capture = mock.Mock()
+        stream = camera_module.CameraStream(0, fps=30.0)
+        stream._configure_capture(capture, "MSMF")
+        capture.set.assert_not_called()
+        capture.get.assert_not_called()
+
+    def test_dshow_low_fps_falls_back_to_msmf(self):
+        class SlowBackendCapture(FakeVideoCapture):
+            def __init__(self, index, backend):
+                super().__init__(index, backend)
+                self.backend_name = "DSHOW" if backend == cv2.CAP_DSHOW else "MSMF"
+                self.slow = backend == cv2.CAP_DSHOW
+
+            def read(self):
+                time.sleep(0.07 if self.slow else 0.004)
+                return True, np.full((48, 64, 3), 48, dtype=np.uint8)
+
+        with (
+            mock.patch.object(camera_module.cv2, "VideoCapture", SlowBackendCapture),
+            mock.patch.object(
+                camera_module,
+                "camera_backends",
+                return_value=[cv2.CAP_DSHOW, cv2.CAP_MSMF],
+            ),
+        ):
+            stream = camera_module.CameraStream(0, fps=30.0)
+            stream.start()
+            try:
+                snap = self._wait_live(stream)
+                self.assertEqual(snap.backend_name, "MSMF")
+                self.assertEqual(len(FakeVideoCapture.instances), 2)
+                self.assertTrue(FakeVideoCapture.instances[0].released)
+            finally:
+                stream.stop()
+
+    def test_dshow_black_frames_fall_back_to_msmf(self):
+        class BackendCapture(FakeVideoCapture):
+            def __init__(self, index, backend):
+                super().__init__(index, backend)
+                self.backend_name = "DSHOW" if backend == cv2.CAP_DSHOW else "MSMF"
+                self.blank = backend == cv2.CAP_DSHOW
+
+            def read(self):
+                time.sleep(0.004)
+                if self.blank:
+                    return True, np.zeros((48, 64, 3), dtype=np.uint8)
+                return True, np.full((48, 64, 3), 48, dtype=np.uint8)
+
+        with (
+            mock.patch.object(camera_module.cv2, "VideoCapture", BackendCapture),
+            mock.patch.object(
+                camera_module,
+                "camera_backends",
+                return_value=[cv2.CAP_DSHOW, cv2.CAP_MSMF],
+            ),
+        ):
+            stream = camera_module.CameraStream(0, fps=30.0)
+            stream.start()
+            try:
+                snap = self._wait_live(stream)
+                self.assertEqual(snap.backend_name, "MSMF")
+                self.assertEqual(len(FakeVideoCapture.instances), 2)
+                self.assertTrue(FakeVideoCapture.instances[0].released)
+                self.assertFalse(FakeVideoCapture.instances[1].released)
+            finally:
+                stream.stop()
+
+    def test_new_stream_waits_for_previous_msmf_open(self):
+        class SlowOpenCapture(FakeVideoCapture):
+            def __init__(self, index, backend):
+                time.sleep(0.15)
+                super().__init__(index, backend)
+                self.backend_name = "MSMF"
+
+            def read(self):
+                time.sleep(0.004)
+                return True, np.full((48, 64, 3), 48, dtype=np.uint8)
+
+        with (
+            mock.patch.object(camera_module.cv2, "VideoCapture", SlowOpenCapture),
+            mock.patch.object(
+                camera_module,
+                "camera_backends",
+                return_value=[cv2.CAP_MSMF],
+            ),
+        ):
+            first = camera_module.CameraStream(0, fps=30.0)
+            first.start()
+            time.sleep(0.03)
+            first.stop(timeout=0.01)  # przerwanie w trakcie wolnego otwierania
+            second = camera_module.CameraStream(0, fps=30.0)
+            second.start()
+            try:
+                snap = self._wait_live(second)
+                self.assertEqual(snap.backend_name, "MSMF")
+                self.assertEqual(len(FakeVideoCapture.instances), 2)
+                self.assertTrue(FakeVideoCapture.instances[0].released)
+                self.assertFalse(FakeVideoCapture.instances[1].released)
+            finally:
+                second.stop()
+                first.stop(timeout=1.0)
 
     def test_snapshot_defaults_keep_legacy_constructor_compatible(self):
         snap = camera_module.CameraSnapshot(None, 0, "stopped", "", 0.0, 0, 0)

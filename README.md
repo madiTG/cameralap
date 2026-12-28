@@ -31,8 +31,9 @@ zaznaczonych raz na podglądzie. Program działa na Windows i Ubuntu.
   ekspozycja/auto ekspozycja, czułość/ISO (Gain), balans bieli/auto WB,
   jasność, kontrast, nasycenie, ostrość obrazu i gamma (zależnie od sprzętu),
 - wybór **FPS kamery** (15, 25, 30, 50, 60, 90, 120; domyślnie 30) z zapisem
-  w profilu, automatycznym trybem MJPG powyżej 30 FPS i przyspieszaną pętlą
-  przetwarzania przy wysokich wartościach (np. 90 FPS → 10 ms),
+  w profilu, automatycznym trybem MJPG (V4L2 od 20 FPS), wyborem backendu
+  Windows (MSMF, awaryjnie DSHOW) i przyspieszaną pętlą przetwarzania przy
+  wysokich wartościach (np. 90 FPS → 10 ms),
 - tryb wyścigu z ustawianym dystansem (np. 20 okrążeń) i dwoma trybami:
   **Kto pierwszy** oraz **Najlepszy czas** (najkrótsze pojedyncze okrążenie),
 - baner z ustawieniami wyścigu, aktualnym liderem i wynikiem końcowym,
@@ -163,10 +164,13 @@ Jeśli kamera nie jest widoczna, sprawdź `ls -la /dev/video*`.
 6. **Kamera (parametry).** W zakładce **Kamera** możesz na żywo zmieniać
    parametry kamery udostępniane przez OpenCV:
    - **FPS kamery** - wybór 15, 25, 30, 50, 60, 90 lub 120 FPS (domyślnie 30).
-     Zmiana FPS ponownie łączy kamerę. Dla wartości powyżej 30 FPS aplikacja
-     najpierw prosi o kompresję MJPG (zwykle potrzebną przy USB 2.0).
-     Rzeczywisty FPS widać na pasku informacyjnym kamery; jeśli jest wyraźnie
-     niższy od wybranego, pojawi się ostrzeżenie.
+     Zmiana FPS ponownie łączy kamerę. Na Ubuntu (V4L2) od 20 FPS aplikacja
+     najpierw prosi o kompresję MJPG (przy 1280x720 nawet 30 FPS nie zmieści
+     się w YUYV na USB 2.0). Na Windows domyślnie używany jest MSMF (dla W90
+     daje 1280x720@30, podczas gdy DSHOW tylko ~8-12 FPS), a DSHOW jest
+     próbowany awaryjnie. Rzeczywisty FPS widać na pasku informacyjnym kamery;
+     podczas łączenia pokazywana jest nazwa używanego backendu, np.
+     `łączenie (MSMF)...`.
    - **Auto ekspozycja**, **Auto balans bieli**, **Autofokus** - przełączniki
      trybów automatycznych; przy włączonym trybie automatycznym powiązany suwak
      jest blokowany,
@@ -301,25 +305,36 @@ Przykładowy fragment raportu:
   `SHARPNESS`, `GAMMA`). Polecenia trafiają do kolejki wykonywanej w wątku
   kamery, więc zmiana parametru nie blokuje podglądu. Na Ubuntu (backend V4L2)
   aplikacja odpytuje urządzenie przez `VIDIOC_QUERYCTRL`, pobiera rzeczywiste
-  zakresy i od razu wyłącza opcje nieobsługiwane. Na Windows (DirectShow)
-  zakresy są orientacyjne, a brak wsparcia jest wykrywany przy pierwszej
-  próbie. Zmiana suwaka odczytuje z kamery tylko zmieniany parametr (oraz
+  zakresy i od razu wyłącza opcje nieobsługiwane. Na Windows (MSMF, awaryjnie
+  DirectShow) zakresy są orientacyjne, a brak wsparcia jest wykrywany przy
+  pierwszej próbie. Zmiana suwaka odczytuje z kamery tylko zmieniany parametr (oraz
   powiązany z trybem automatycznym), a nie wszystkie naraz. Jeśli kamera
   odrzuci ustawienie (albo tryb automatyczny nie zmieni stanu po odczycie),
   kontrolka zostaje wyszarzona i oznaczona jako `niedostępne`. Przycisk
   **Odczytaj z kamery** ponownie odczytuje wartości i pozwala spróbować
   ponownie. Komunikaty OpenCV podczas odczytu i zapisu właściwości są na ten
   czas wyciszane, żeby terminal nie był zalewany ostrzeżeniami.
-- **FPS i MJPG.** Kamera jest otwierana w rozdzielczości 1280x720 z wybranym
-  FPS. Powyżej 30 FPS aplikacja najpierw ustawia FOURCC `MJPG`, bo przy USB 2.0
-  tryb 60 FPS w 720p zwykle wymaga kompresji. Rzeczywisty FPS jest mierzony
-  z odstępów klatek; jeśli po chwili jest niższy niż 80% wybranego, aplikacja
-  pokazuje jednorazowe ostrzeżenie. Przy trybach powyżej 35 FPS pętla
-  przetwarzania przyspiesza proporcjonalnie do zmierzonego FPS (60 FPS → ok.
-  15 ms, 90 FPS → ok. 10 ms, 120 FPS → ok. 7 ms), żeby wykrywanie odbierało
-  każdą klatkę; podgląd na canvasie jest odświeżany ok. 33 Hz, a tabela
-  wyników ok. 12 Hz, żeby nie przeciążać Tkintera. Na Ubuntu listę dostępnych
-  trybów (rozdzielczość, FPS, MJPG/YUYV) pokazuje
+- **FPS, MJPG i backendy.** Kamera jest otwierana w rozdzielczości 1280x720
+  z wybranym FPS. Na Ubuntu backend V4L2 od 20 FPS najpierw ustawia FOURCC
+  `MJPG`; niekompresowane YUYV przy 1280x720 nie mieści się na USB 2.0
+  (np. Xiaomi/Imilab W90 potrafi wtedy spaść do ok. 12 FPS, mimo że obsługuje
+  720p30 w MJPEG). Na Windows domyślnie używany jest **MSMF**: parametry
+  formatu (szerokość 1280, a przy FPS innym niż 30 także FPS) są przekazywane
+  od razu w konstruktorze `VideoCapture`, bo późniejsza zmiana właściwości
+  potrafi zawiesić strumień na kilkanaście sekund albo uszkodzić klatki.
+  Pierwsze otwarcie W90 przez MSMF trwa ok. 25–30 s (na pasku widać
+  `łączenie (MSMF)...`), ale potem kamera działa stabilnie 30 FPS. Jeśli MSMF
+  nie otworzy kamery, próbowany jest awaryjnie DSHOW; gdy DSHOW zwraca czarne
+  klatki albo mniej niż 65% żądanego FPS (a MSMF jest jeszcze dalej na liście),
+  aplikacja odrzuca go i przechodzi do kolejnego backendu. Rzeczywisty FPS jest
+  mierzony jako średnia w oknie 0,5 s (MSMF dostarcza klatki nierównomiernie,
+  więc chwilowe 1/dt zawyżałoby wynik); jeśli jest niższy niż 80% wybranego
+  (dla żądań ≥45 FPS), aplikacja pokazuje jednorazowe ostrzeżenie. Przy trybach
+  powyżej 35 FPS pętla przetwarzania przyspiesza proporcjonalnie do zmierzonego
+  FPS (60 FPS → ok. 15 ms, 90 FPS → ok. 10 ms, 120 FPS → ok. 7 ms), żeby
+  wykrywanie odbierało każdą klatkę; podgląd na canvasie jest odświeżany ok.
+  33 Hz, a tabela wyników ok. 12 Hz, żeby nie przeciążać Tkintera. Na Ubuntu
+  listę dostępnych trybów (rozdzielczość, FPS, MJPG/YUYV) pokazuje
   `v4l2-ctl --device /dev/video0 --list-formats-ext`.
 
 ## Ważne wskazówki i ograniczenia
@@ -390,17 +405,29 @@ Przykładowy fragment raportu:
 - **Parametry w zakładce Kamera są wyszarzone / `niedostępne`.** Kamera,
   sterownik lub backend OpenCV nie obsługuje danej właściwości (np. stała
   ogniskowa nie ma ręcznej ostrości, a tani webcam nie ma sprzętowego zoomu).
-  Na Windows używany jest backend DirectShow, na Ubuntu V4L2 - jeśli producent
+  Na Windows używany jest backend MSMF z awaryjnym DirectShow, na Ubuntu V4L2 - jeśli producent
   dostarcza własne narzędzie do ustawiania zoomu/ekspozycji, ustaw tam
   parametry przed uruchomieniem pomiaru. Przycisk **Odczytaj z kamery**
   odświeża wartości i ponownie włącza kontrolki po wcześniejszym odrzuceniu.
 - **Wybrany FPS nie jest osiągany (np. 60 lub 90 FPS, a kamera działa ~30 FPS).**
   Sprawdź `v4l2-ctl --device /dev/video0 --list-formats-ext`: tryby 60/90 FPS
-  zwykle są dostępne tylko przy 720p i kompresji MJPG (aplikacja prosi
-  o MJPG automatycznie powyżej 30 FPS) albo tylko w niższej rozdzielczości.
+  zwykle są dostępne tylko przy 720p i kompresji MJPG (na Ubuntu aplikacja
+  prosi o MJPG automatycznie od 20 FPS) albo tylko w niższej rozdzielczości.
   Np. Logitech Brio 4K ma 720p do 90 FPS, ale wymaga portu USB 3.0. Kamera
   może być podłączona przez wolny port USB 2.0 / hub. Wybierz najwyższy FPS,
   który kamera faktycznie oferuje w 1280x720.
+- **Kamera pokazuje ~12 FPS zamiast 30 (np. Xiaomi/Imilab W90).** Na Windows
+  DSHOW dla W90 daje tylko ~8–12 FPS (Xiaomi W90 jest kamerą USB 2.0; przy
+  1280x720 DSHOW używa niekompresowanego YUYV). Aplikacja domyślnie używa
+  MSMF, który dla W90 negocjuje 1280x720@30. Pierwsze połączenie przez MSMF
+  może potrwać ok. 25–30 s — pasek kamery pokazuje wtedy
+  `łączenie (MSMF)...`; jeśli po ~1 s od startu obrazu widzisz `-- FPS`, poczekaj
+  na pierwsze okno pomiaru (0,5 s). Na Ubuntu sprawdź, czy tryb 1280x720 ma
+  MJPG i 30 FPS (`v4l2-ctl --list-formats-ext`); od 20 FPS aplikacja wymusza
+  MJPG. Jeśli kamera jest za hubem USB 2.0, podłącz ją bezpośrednio do portu
+  USB. Ciemny obraz przy działającym podglądzie to zwykle zbyt niska ręczna
+  ekspozycja lub zbyt duży gain — włącz **Auto ekspozycję** albo zwiększ
+  ekspozycję w zakładce **Kamera**.
 - **Błędy V4L2 przy przesuwaniu suwaków na Ubuntu** (np. `VIDIOC_S_CTRL:
   Invalid argument`, `Unsupported property`, `VIDIOC_G_CTRL`). Aplikacja
   wykrywa dostępne kontrolki i ich zakresy natywnie przez `VIDIOC_QUERYCTRL`,

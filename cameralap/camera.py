@@ -97,8 +97,8 @@ def camera_backends() -> list[int]:
     backends: list[int] = []
     if sys.platform.startswith("win"):
         candidates = [
-            getattr(cv2, "CAP_DSHOW", None),
             getattr(cv2, "CAP_MSMF", None),
+            getattr(cv2, "CAP_DSHOW", None),
             getattr(cv2, "CAP_ANY", None),
         ]
     elif sys.platform.startswith("linux"):
@@ -120,6 +120,29 @@ def camera_backends() -> list[int]:
     if not backends:
         backends.append(0)
     return backends
+
+
+def _backend_label(backend: int) -> str:
+    """Czytelna nazwa backendu do pokazania w trakcie łączenia."""
+    for name, const_name in (
+        ("DSHOW", "CAP_DSHOW"),
+        ("MSMF", "CAP_MSMF"),
+        ("V4L2", "CAP_V4L2"),
+        ("AVFOUNDATION", "CAP_AVFOUNDATION"),
+    ):
+        if backend == getattr(cv2, const_name, None):
+            return name
+    return ""
+
+
+_CAPTURE_LOCKS: dict[int, threading.Lock] = {}
+_CAPTURE_LOCKS_GUARD = threading.Lock()
+
+
+def _capture_lock_for(index: int) -> threading.Lock:
+    """Zwraca wspólną blokadę dostępu do kamery o danym indeksie."""
+    with _CAPTURE_LOCKS_GUARD:
+        return _CAPTURE_LOCKS.setdefault(int(index), threading.Lock())
 
 
 def _candidate_indices() -> list[int]:
@@ -297,14 +320,71 @@ class CameraStream:
             self._fail_pending_commands()
 
     def _run(self) -> None:
+        """Uruchamia odczyt z blokadą danego indeksu kamery.
+
+        Dzięki blokadzie nowy strumień nie otworzy kamery, dopóki poprzedni
+        wątek nie zwolni urządzenia (ważne przy wolnym otwieraniu MSMF).
+        """
+        lock = _capture_lock_for(self.index)
+        lock.acquire()
+        try:
+            self._run_locked()
+        finally:
+            lock.release()
+
+    def _open_capture(self, backend: int):
+        """Otwiera kamerę; dla MSMF parametry formatu idą w konstruktorze."""
+        if backend == getattr(cv2, "CAP_MSMF", None):
+            # MSMF wymaga wartości całkowitych w liście parametrów.
+            params: list[int] = [
+                cv2.CAP_PROP_FRAME_WIDTH,
+                int(self._requested_width),
+            ]
+            if abs(self._requested_fps - 30.0) > 0.5:
+                params += [cv2.CAP_PROP_FPS, int(round(self._requested_fps))]
+            try:
+                return cv2.VideoCapture(self.index, backend, params)
+            except (TypeError, cv2.error):
+                pass
+        return cv2.VideoCapture(self.index, backend)
+
+    def _probe_fps(
+        self, capture: cv2.VideoCapture, seconds: float = 0.4, max_frames: int = 20
+    ) -> float | None:
+        """Mierzy chwilowy FPS; None oznacza przerwanie przez stop()."""
+        frames = 0
+        start = time.monotonic()
+        deadline = start + seconds
+        while True:
+            if self._stop_event.is_set():
+                return None
+            ok, frame = capture.read()
+            if not ok or frame is None:
+                return 0.0
+            frames += 1
+            now = time.monotonic()
+            if now >= deadline or frames >= max_frames:
+                return frames / max(1e-6, now - start)
+
+    def _run_locked(self) -> None:
         errors: list[str] = []
         v4l2_controls: dict[str, V4L2ControlInfo] | None = None
         v4l2_queried = False
+        backends = camera_backends()
 
-        for backend in camera_backends():
+        for backend_index, backend in enumerate(backends):
+            msmf_later = any(
+                candidate == getattr(cv2, "CAP_MSMF", None)
+                for candidate in backends[backend_index + 1 :]
+            )
             if self._stop_event.is_set():
                 self._set_state("stopped")
                 return
+            label = _backend_label(backend)
+            if label:
+                with self._lock:
+                    if self._state == "connecting":
+                        self._backend_name = label
             if (
                 not v4l2_queried
                 and backend == getattr(cv2, "CAP_V4L2", None)
@@ -317,18 +397,53 @@ class CameraStream:
 
             capture = None
             try:
-                capture = cv2.VideoCapture(self.index, backend)
+                capture = self._open_capture(backend)
+                if self._stop_event.is_set():
+                    self._set_state("stopped")
+                    return
                 if not capture.isOpened():
                     errors.append(f"backend {backend}: brak dostępu")
                     continue
 
-                self._configure_capture(capture)
+                backend_name = self._capture_backend_name(capture)
+                self._configure_capture(capture, backend_name)
+                if self._stop_event.is_set():
+                    self._set_state("stopped")
+                    return
                 ok, frame = capture.read()
                 if not ok or frame is None:
                     errors.append(f"backend {backend}: brak pierwszej klatki")
                     continue
+                if self._stop_event.is_set():
+                    self._set_state("stopped")
+                    return
 
-                backend_name = self._capture_backend_name(capture)
+                # DirectShow na części kamer (np. Xiaomi/Imilab W90) potrafi
+                # zwracać czarne klatki albo działać z 8-16 FPS zamiast 30.
+                # Wtedy przechodzimy do MSMF, który negocjuje poprawny strumień.
+                if backend == getattr(cv2, "CAP_DSHOW", None):
+                    blank_frames = 0 if np.any(frame) else 1
+                    for _ in range(2):
+                        if blank_frames == 0:
+                            break
+                        ok2, next_frame = capture.read()
+                        if ok2 and next_frame is not None:
+                            frame = next_frame
+                            blank_frames = blank_frames + 1 if not np.any(frame) else 0
+                    if blank_frames >= 3:
+                        errors.append(f"backend {backend}: czarny obraz")
+                        continue
+                    if msmf_later and self._requested_fps >= 10.0:
+                        probe_fps = self._probe_fps(capture)
+                        if probe_fps is None:
+                            self._set_state("stopped")
+                            return
+                        if probe_fps < self._requested_fps * 0.65:
+                            errors.append(
+                                f"backend {backend}: zbyt niski FPS (~{probe_fps:.0f})"
+                            )
+                            continue
+
                 control_ranges = (
                     v4l2_controls
                     if v4l2_controls and backend_kind(backend_name) == "v4l2"
@@ -354,7 +469,11 @@ class CameraStream:
                     self._backend_name = backend_name
                     self._controls = controls
 
-                last_time = first_time
+                # FPS mierzymy jako średnią w oknie 0,5 s. Pojedyncze odstępy
+                # klatek bywają nierówne (MSMF potrafi dostarczać klatki
+                # parami), więc chwilowe 1/dt zawyżałoby wynik (np. 60 zamiast 30).
+                fps_window_start = first_time
+                fps_window_frames = 0
                 fps_smooth = 0.0
 
                 while not self._stop_event.is_set():
@@ -365,11 +484,17 @@ class CameraStream:
                         return
 
                     now = time.monotonic()
-                    dt = now - last_time
-                    last_time = now
-                    if 0.0 < dt < 2.0:
-                        instant = 1.0 / dt
-                        fps_smooth = instant if fps_smooth <= 0.0 else 0.9 * fps_smooth + 0.1 * instant
+                    fps_window_frames += 1
+                    window_elapsed = now - fps_window_start
+                    if window_elapsed >= 0.5:
+                        instant = fps_window_frames / window_elapsed
+                        fps_smooth = (
+                            instant
+                            if fps_smooth <= 0.0
+                            else 0.8 * fps_smooth + 0.2 * instant
+                        )
+                        fps_window_start = now
+                        fps_window_frames = 0
 
                     with self._lock:
                         self._frame = frame
@@ -397,23 +522,43 @@ class CameraStream:
                 print(f"[CameraStream {self.index}] {errors[-1]}")
             self._set_state("error", message)
 
-    def _configure_capture(self, capture: cv2.VideoCapture) -> None:
-        """Ustawia rozdzielczość i FPS; powyżej 30 FPS próbuje MJPG (USB 2.0)."""
-        if self._requested_fps > 30.5:
+    def _configure_capture(
+        self, capture: cv2.VideoCapture, backend_name: str = ""
+    ) -> None:
+        """Ustawia format i FPS z uwzględnieniem ograniczeń backendu.
+
+        - V4L2: od 20 FPS najpierw prosi o MJPG (720p 30 FPS nie zmieści się
+          w niekompresowanym YUYV na USB 2.0; dotyczy to też W90 na Ubuntu).
+        - DSHOW: MJPG powyżej 30 FPS (jak dotychczas).
+        - MSMF: format jest przekazywany już w konstruktorze `VideoCapture`
+          (parametry szerokości/FPS). Zmiana właściwości po otwarciu potrafi
+          zawiesić strumień na kilkanaście sekund albo uszkodzić klatki
+          (np. W90), dlatego nie ustawiamy tu nic więcej.
+        """
+        kind = backend_kind(backend_name)
+        if kind == "msmf":
+            return
+        with _quiet_opencv_logs():
+            if (kind == "v4l2" and self._requested_fps >= 20.0) or (
+                kind == "dshow" and self._requested_fps > 30.5
+            ):
+                try:
+                    capture.set(
+                        cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG")
+                    )
+                except Exception:
+                    pass
+            for prop, value in (
+                (cv2.CAP_PROP_FRAME_WIDTH, self._requested_width),
+                (cv2.CAP_PROP_FRAME_HEIGHT, self._requested_height),
+                (cv2.CAP_PROP_FPS, self._requested_fps),
+            ):
+                try:
+                    capture.set(prop, value)
+                except Exception:
+                    pass
             try:
-                capture.set(
-                    cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG")
-                )
-            except Exception:
-                pass
-        for prop, value in (
-            (cv2.CAP_PROP_FRAME_WIDTH, self._requested_width),
-            (cv2.CAP_PROP_FRAME_HEIGHT, self._requested_height),
-            (cv2.CAP_PROP_FPS, self._requested_fps),
-            (cv2.CAP_PROP_BUFFERSIZE, 1),
-        ):
-            try:
-                capture.set(prop, value)
+                capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             except Exception:
                 pass
 
