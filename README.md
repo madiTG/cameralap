@@ -315,10 +315,12 @@ Przykładowy fragment raportu:
   ponownie. Komunikaty OpenCV podczas odczytu i zapisu właściwości są na ten
   czas wyciszane, żeby terminal nie był zalewany ostrzeżeniami.
 - **FPS, MJPG i backendy.** Kamera jest otwierana w rozdzielczości 1280x720
-  z wybranym FPS. Na Ubuntu backend V4L2 od 20 FPS najpierw ustawia FOURCC
-  `MJPG`; niekompresowane YUYV przy 1280x720 nie mieści się na USB 2.0
-  (np. Xiaomi/Imilab W90 potrafi wtedy spaść do ok. 12 FPS, mimo że obsługuje
-  720p30 w MJPEG). Na Windows domyślnie używany jest **MSMF**: parametry
+  z wybranym FPS. Na Ubuntu backend V4L2 od 20 FPS wymusza FOURCC `MJPG`:
+  ustawia go przed rozdzielczością, ponownie po zmianie szerokości/wysokości
+  (OpenCV V4L2 potrafi wtedy zgubić format), potem ustawia FPS i sprawdza
+  odczytany FOURCC. Niekompresowane YUYV przy 1280x720 nie mieści się na
+  USB 2.0 (np. Xiaomi/Imilab W90 potrafi wtedy spaść do ok. 15 FPS, mimo że
+  obsługuje 720p30 w MJPEG). Na Windows domyślnie używany jest **MSMF**: parametry
   formatu (szerokość 1280, a przy FPS innym niż 30 także FPS) są przekazywane
   od razu w konstruktorze `VideoCapture`, bo późniejsza zmiana właściwości
   potrafi zawiesić strumień na kilkanaście sekund albo uszkodzić klatki.

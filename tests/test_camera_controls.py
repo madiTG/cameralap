@@ -353,6 +353,7 @@ class CameraStreamControlsTests(unittest.TestCase):
             for key in ranges
             if camera_prop_id(BY_KEY[key]) is not None
         }
+        allowed_props.add(cv2.CAP_PROP_FOURCC)
         with mock.patch.object(
             camera_module, "camera_backends", return_value=[cv2.CAP_V4L2]
         ), mock.patch.object(
@@ -475,6 +476,39 @@ class CameraStreamControlsTests(unittest.TestCase):
                 mjpg = float(cv2.VideoWriter_fourcc(*"MJPG"))
                 self.assertIn((cv2.CAP_PROP_FOURCC, mjpg), capture.set_calls)
                 self.assertIn((cv2.CAP_PROP_FPS, 30.0), capture.set_calls)
+            finally:
+                stream.stop()
+
+    def test_v4l2_reapplies_mjpg_after_resolution(self):
+        FakeVideoCapture.backend_name_class = "V4L2"
+        with mock.patch.object(camera_module.cv2, "VideoCapture", FakeVideoCapture):
+            stream = camera_module.CameraStream(0, fps=30.0)
+            stream.start()
+            try:
+                self._wait_live(stream)
+                capture = FakeVideoCapture.instances[-1]
+                mjpg = float(cv2.VideoWriter_fourcc(*"MJPG"))
+                calls = capture.set_calls
+                fourcc_idx = max(
+                    i
+                    for i, (prop, value) in enumerate(calls)
+                    if prop == cv2.CAP_PROP_FOURCC and value == mjpg
+                )
+                width_idx = max(
+                    i for i, (prop, _v) in enumerate(calls)
+                    if prop == cv2.CAP_PROP_FRAME_WIDTH
+                )
+                height_idx = max(
+                    i for i, (prop, _v) in enumerate(calls)
+                    if prop == cv2.CAP_PROP_FRAME_HEIGHT
+                )
+                fps_idx = max(
+                    i for i, (prop, _v) in enumerate(calls)
+                    if prop == cv2.CAP_PROP_FPS
+                )
+                self.assertGreater(fourcc_idx, width_idx)
+                self.assertGreater(fourcc_idx, height_idx)
+                self.assertGreater(fps_idx, fourcc_idx)
             finally:
                 stream.stop()
 

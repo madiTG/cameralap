@@ -527,8 +527,10 @@ class CameraStream:
     ) -> None:
         """Ustawia format i FPS z uwzględnieniem ograniczeń backendu.
 
-        - V4L2: od 20 FPS najpierw prosi o MJPG (720p 30 FPS nie zmieści się
+        - V4L2: od 20 FPS wymusza MJPG (720p 30 FPS nie zmieści się
           w niekompresowanym YUYV na USB 2.0; dotyczy to też W90 na Ubuntu).
+          FOURCC jest ustawiane przed rozdzielczością i ponownie po niej,
+          bo OpenCV V4L2 potrafi zgubić format przy zmianie szerokości/wysokości.
         - DSHOW: MJPG powyżej 30 FPS (jak dotychczas).
         - MSMF: format jest przekazywany już w konstruktorze `VideoCapture`
           (parametry szerokości/FPS). Zmiana właściwości po otwarciu potrafi
@@ -539,9 +541,49 @@ class CameraStream:
         if kind == "msmf":
             return
         with _quiet_opencv_logs():
-            if (kind == "v4l2" and self._requested_fps >= 20.0) or (
-                kind == "dshow" and self._requested_fps > 30.5
-            ):
+            if kind == "v4l2":
+                want_mjpg = self._requested_fps >= 20.0
+                mjpg = float(cv2.VideoWriter_fourcc(*"MJPG"))
+                if want_mjpg:
+                    try:
+                        capture.set(cv2.CAP_PROP_FOURCC, mjpg)
+                    except Exception:
+                        pass
+                for prop, value in (
+                    (cv2.CAP_PROP_FRAME_WIDTH, self._requested_width),
+                    (cv2.CAP_PROP_FRAME_HEIGHT, self._requested_height),
+                ):
+                    try:
+                        capture.set(prop, value)
+                    except Exception:
+                        pass
+                if want_mjpg:
+                    try:
+                        capture.set(cv2.CAP_PROP_FOURCC, mjpg)
+                    except Exception:
+                        pass
+                try:
+                    capture.set(cv2.CAP_PROP_FPS, self._requested_fps)
+                except Exception:
+                    pass
+                if want_mjpg:
+                    try:
+                        actual_fourcc = int(capture.get(cv2.CAP_PROP_FOURCC))
+                    except Exception:
+                        actual_fourcc = 0
+                    if actual_fourcc not in (int(mjpg), 0):
+                        # Ostatnia próba: MJPG po ustawieniu FPS.
+                        try:
+                            capture.set(cv2.CAP_PROP_FOURCC, mjpg)
+                            capture.set(cv2.CAP_PROP_FPS, self._requested_fps)
+                        except Exception:
+                            pass
+                try:
+                    capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                except Exception:
+                    pass
+                return
+            if kind == "dshow" and self._requested_fps > 30.5:
                 try:
                     capture.set(
                         cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG")
