@@ -131,6 +131,7 @@ class CameraLapApp:
         self.timer = SessionTimer(
             self.profile.objects,
             min_lap_time=self.profile.timing.min_lap_time,
+            first_lap_grace_time=self.profile.timing.first_lap_grace_time,
         )
 
         # Stan kamery i podglądu
@@ -1304,56 +1305,76 @@ class CameraLapApp:
 
         sliders = ttk.Frame(tab)
         sliders.grid(row=0, column=0, sticky="ew")
-        sliders.columnconfigure(0, weight=1)
+        sliders.columnconfigure(0, weight=1, uniform="settings")
+        sliders.columnconfigure(1, weight=1, uniform="settings")
+
+        detection_col = ttk.Frame(sliders)
+        detection_col.grid(row=0, column=0, sticky="new", padx=(0, 14))
+        detection_col.columnconfigure(0, weight=1)
+        timing_col = ttk.Frame(sliders)
+        timing_col.grid(row=0, column=1, sticky="new")
+        timing_col.columnconfigure(0, weight=1)
 
         row = 0
         row = self._make_scale(
-            sliders,
+            detection_col,
             row,
             "hue_tolerance",
-            "Tolerancja odcienia (HSV, 2-40)",
+            "Tolerancja odcienia HSV (2-40)",
             2,
             40,
             1,
             lambda v: f"{v:.0f}",
         )
         row = self._make_scale(
-            sliders,
+            detection_col,
             row,
             "sv_margin",
-            "Margines nasycenia i jasności S/V (0-100)",
+            "Margines nasycenia/jasności (0-100)",
             0,
             100,
             5,
             lambda v: f"{v:.0f}",
         )
         row = self._make_scale(
-            sliders,
+            detection_col,
             row,
             "min_area_pct",
-            "Minimalna powierzchnia plamki (0.005-1 %)",
+            "Min. powierzchnia plamki (0.005-1 %)",
             0.005,
             1.0,
             0.005,
             lambda v: f"{v:.3f} %",
         )
         row = self._make_scale(
-            sliders,
+            detection_col,
             row,
             "max_area_pct",
-            "Maksymalna powierzchnia plamki (2-90 %)",
+            "Maks. powierzchnia plamki (2-90 %)",
             2.0,
             90.0,
             1.0,
             lambda v: f"{v:.0f} %",
         )
+
+        row = 0
         row = self._make_scale(
-            sliders,
+            timing_col,
             row,
             "min_lap_time",
-            "Grace period po przekroczeniu mety (0-20 s)",
+            "Grace między okrążeniami (0-20 s)",
             0.0,
             20.0,
+            0.1,
+            lambda v: f"{v:.1f} s",
+        )
+        row = self._make_scale(
+            timing_col,
+            row,
+            "first_lap_grace_time",
+            "Grace pierwszego okrążenia (0-30 s)",
+            0.0,
+            30.0,
             0.1,
             lambda v: f"{v:.1f} s",
         )
@@ -1378,7 +1399,9 @@ class CameraLapApp:
         step: float,
         fmt,
     ) -> int:
-        ttk.Label(parent, text=title).grid(row=row, column=0, sticky="w")
+        ttk.Label(parent, text=title).grid(
+            row=row, column=0, columnspan=2, sticky="w"
+        )
         scale = ttk.Scale(parent, from_=low, to=high, orient="horizontal")
         scale.grid(row=row + 1, column=0, sticky="ew")
         value_var = tk.StringVar(value=fmt(low))
@@ -2017,6 +2040,7 @@ class CameraLapApp:
         self._sync_race_controls_from_profile()
         self._sync_camera_fps_from_profile()
         self.timer.min_lap_time = self.profile.timing.min_lap_time
+        self.timer.first_lap_grace_time = self.profile.timing.first_lap_grace_time
         self.timer.set_objects(self.profile.objects)
         self._refresh_objects_tree()
         self._rebuild_results_tree()
@@ -2046,6 +2070,7 @@ class CameraLapApp:
             "min_area_pct": self.profile.detection.min_area_pct,
             "max_area_pct": self.profile.detection.max_area_pct,
             "min_lap_time": self.profile.timing.min_lap_time,
+            "first_lap_grace_time": self.profile.timing.first_lap_grace_time,
         }
         self._loading_controls = True
         try:
@@ -2072,6 +2097,9 @@ class CameraLapApp:
         elif key == "min_lap_time":
             timing.min_lap_time = round(float(value), 1)
             self.timer.min_lap_time = timing.min_lap_time
+        elif key == "first_lap_grace_time":
+            timing.first_lap_grace_time = round(float(value), 1)
+            self.timer.first_lap_grace_time = timing.first_lap_grace_time
 
     def _reset_settings(self) -> None:
         if self.timer.is_active or self._selection_mode is not None:
@@ -2079,6 +2107,7 @@ class CameraLapApp:
         self.profile.detection = DetectionSettings()
         self.profile.timing = TimingSettings()
         self.timer.min_lap_time = self.profile.timing.min_lap_time
+        self.timer.first_lap_grace_time = self.profile.timing.first_lap_grace_time
         self._sync_scales_from_profile()
         self._schedule_profile_save()
         if self._frozen:
@@ -2442,6 +2471,24 @@ class CameraLapApp:
 
                 record = self.timer.register_crossing(object_id)
                 if record is None:
+                    stats = self.timer.stats.get(object_id)
+                    if (
+                        stats is not None
+                        and not stats.laps
+                        and self.timer.is_first_lap_grace_active()
+                    ):
+                        elapsed_now = self.timer.elapsed()
+                        if self.logger is not None:
+                            self.logger.log_note(
+                                datetime.now(),
+                                elapsed_now,
+                                f"POMINIĘTO - grace period pierwszego okrążenia | AUTO: {car_name}",
+                            )
+                        self.set_status(
+                            f"{car_name}: pominięto przejście w grace period "
+                            "pierwszego okrążenia.",
+                            "info",
+                        )
                     continue
                 if self.logger is not None:
                     self.logger.log_lap(record, car_name)
@@ -3533,6 +3580,7 @@ class CameraLapApp:
         self.profile.race = race_settings
         self.timer.set_objects(self.profile.objects)
         self.timer.min_lap_time = self.profile.timing.min_lap_time
+        self.timer.first_lap_grace_time = self.profile.timing.first_lap_grace_time
         self.zone_tracker.reset()
         self._reset_direction_lock()
         self._suppress_crossings_once = True

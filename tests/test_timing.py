@@ -46,6 +46,7 @@ class SessionTimerTests(unittest.TestCase):
         self.timer = SessionTimer(
             [self.car1, self.car2],
             min_lap_time=1.5,
+            first_lap_grace_time=3.0,
             clock=self.clock,
         )
 
@@ -63,29 +64,36 @@ class SessionTimerTests(unittest.TestCase):
         self.timer.start(start_wall)
         self.assertEqual(self.timer.state, SessionState.RUNNING)
 
-        # Pierwsze okrążenie liczone od startu, nawet jeśli jest krótsze niż debounce.
+        # Przejścia w grace period pierwszego okrążenia są pomijane.
         self.clock.advance(0.4)
+        self.assertIsNone(self.timer.register_crossing(self.car1.id))
+        self.clock.advance(0.5)  # łącznie 0.9 s
+        self.assertIsNone(self.timer.register_crossing(self.car1.id))
+
+        # Po upływie 3.0 s pierwsze przejście kończy okrążenie nr 1
+        # (czas liczony od startu sesji).
+        self.clock.advance(2.3)  # łącznie 3.2 s
         first = self.timer.register_crossing(self.car1.id)
         self.assertIsNotNone(first)
         assert first is not None
         self.assertEqual(first.number, 1)
-        self.assertAlmostEqual(first.lap_time, 0.4)
-        self.assertAlmostEqual(first.total_time, 0.4)
+        self.assertAlmostEqual(first.lap_time, 3.2)
+        self.assertAlmostEqual(first.total_time, 3.2)
 
         # Zbyt szybkie kolejne przejście jest ignorowane.
         self.clock.advance(0.5)
         self.assertIsNone(self.timer.register_crossing(self.car1.id))
 
         # Po pełnym czasie debounce liczy się kolejne okrążenie.
-        self.clock.advance(3.0)  # łącznie 3.9 s od startu
+        self.clock.advance(3.0)  # łącznie 6.7 s od startu
         second = self.timer.register_crossing(self.car1.id)
         self.assertIsNotNone(second)
         assert second is not None
         self.assertEqual(second.number, 2)
         self.assertAlmostEqual(second.lap_time, 3.5)
-        self.assertAlmostEqual(second.total_time, 3.9)
+        self.assertAlmostEqual(second.total_time, 6.7)
 
-        self.clock.advance(2.0)  # łącznie 5.9 s
+        self.clock.advance(2.0)  # łącznie 8.7 s
         third = self.timer.register_crossing(self.car1.id)
         assert third is not None
         self.assertAlmostEqual(third.lap_time, 2.0)
@@ -95,15 +103,71 @@ class SessionTimerTests(unittest.TestCase):
         car1_snap = snapshot[self.car1.id]
         self.assertEqual(car1_snap.lap_count, 3)
         self.assertAlmostEqual(car1_snap.last_lap, 2.0)
-        self.assertAlmostEqual(car1_snap.best_lap, 0.4)
+        self.assertAlmostEqual(car1_snap.best_lap, 2.0)
         self.assertAlmostEqual(car1_snap.current_lap, 0.5)
-        self.assertAlmostEqual(car1_snap.total_time, 5.9)
-        self.assertAlmostEqual(car1_snap.average_lap, (0.4 + 3.5 + 2.0) / 3)
+        self.assertAlmostEqual(car1_snap.total_time, 8.7)
+        self.assertAlmostEqual(car1_snap.average_lap, (3.2 + 3.5 + 2.0) / 3)
 
         car2_snap = snapshot[self.car2.id]
         self.assertEqual(car2_snap.lap_count, 0)
-        self.assertAlmostEqual(car2_snap.current_lap, 6.4)
+        self.assertAlmostEqual(car2_snap.current_lap, 9.2)
         self.assertIsNone(car2_snap.total_time)
+
+    def test_first_lap_grace_ignores_initial_crossing(self) -> None:
+        self.timer.start(datetime(2026, 12, 27, 12, 0, 0))
+        self.assertTrue(self.timer.is_first_lap_grace_active())
+
+        self.clock.advance(0.5)
+        self.assertIsNone(self.timer.register_crossing(self.car1.id))
+        self.clock.advance(2.4)  # 2.9 s - nadal w grace period
+        self.assertIsNone(self.timer.register_crossing(self.car1.id))
+        self.assertTrue(self.timer.is_first_lap_grace_active())
+
+        self.clock.advance(0.2)  # 3.1 s
+        self.assertFalse(self.timer.is_first_lap_grace_active())
+        first = self.timer.register_crossing(self.car1.id)
+        self.assertIsNotNone(first)
+        assert first is not None
+        self.assertEqual(first.number, 1)
+        self.assertAlmostEqual(first.lap_time, 3.1)
+        self.assertAlmostEqual(first.total_time, 3.1)
+
+        # Po pierwszym zaliczonym okrążeniu działa zwykły min_lap_time.
+        self.clock.advance(0.5)
+        self.assertIsNone(self.timer.register_crossing(self.car1.id))
+        self.clock.advance(1.0)  # 1.5 s od poprzedniego okrążenia
+        second = self.timer.register_crossing(self.car1.id)
+        self.assertIsNotNone(second)
+        assert second is not None
+        self.assertAlmostEqual(second.lap_time, 1.5)
+
+    def test_first_lap_grace_excludes_pause_time(self) -> None:
+        self.timer.start(datetime(2026, 12, 27, 12, 0, 0))
+        self.clock.advance(1.0)
+        self.timer.pause()
+        self.clock.advance(10.0)  # pauza nie skraca grace period
+        self.timer.resume()
+        self.clock.advance(1.5)  # aktywnie 2.5 s
+        self.assertIsNone(self.timer.register_crossing(self.car1.id))
+        self.clock.advance(0.6)  # aktywnie 3.1 s
+        record = self.timer.register_crossing(self.car1.id)
+        self.assertIsNotNone(record)
+        assert record is not None
+        self.assertAlmostEqual(record.lap_time, 3.1)
+
+    def test_first_lap_grace_zero_allows_immediate_lap(self) -> None:
+        timer = SessionTimer(
+            [self.car1],
+            min_lap_time=1.5,
+            first_lap_grace_time=0.0,
+            clock=self.clock,
+        )
+        timer.start(datetime(2026, 12, 27, 12, 0, 0))
+        self.clock.advance(0.4)
+        record = timer.register_crossing(self.car1.id)
+        self.assertIsNotNone(record)
+        assert record is not None
+        self.assertAlmostEqual(record.lap_time, 0.4)
 
     def test_pause_excludes_time_from_lap_timers(self) -> None:
         self.timer.start(datetime(2026, 12, 27, 12, 0, 0))
@@ -127,15 +191,15 @@ class SessionTimerTests(unittest.TestCase):
 
     def test_stop_and_restart(self) -> None:
         self.timer.start(datetime(2026, 12, 27, 12, 0, 0))
-        self.clock.advance(2.0)
+        self.clock.advance(3.0)
         record = self.timer.register_crossing(self.car1.id)
         assert record is not None
         self.clock.advance(3.0)
-        total = self.timer.stop(datetime(2026, 12, 27, 12, 0, 5))
-        self.assertAlmostEqual(total, 5.0)
+        total = self.timer.stop(datetime(2026, 12, 27, 12, 0, 6))
+        self.assertAlmostEqual(total, 6.0)
         self.assertEqual(self.timer.state, SessionState.FINISHED)
         self.clock.advance(100.0)
-        self.assertAlmostEqual(self.timer.elapsed(), 5.0)
+        self.assertAlmostEqual(self.timer.elapsed(), 6.0)
         self.assertIsNone(self.timer.register_crossing(self.car1.id))
         snap = self.timer.snapshot()[0]
         self.assertIsNone(snap.current_lap)

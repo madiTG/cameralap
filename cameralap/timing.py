@@ -102,18 +102,22 @@ class SessionTimer:
     """Stan pomiaru czasu sesji.
 
     Czas mierzony jest zegarem monotonicznym i nie obejmuje pauz. Pierwsze
-    przejście autka przez strefę kończy jego pierwsze okrążenie (czas liczony
-    od startu sesji). Kolejne przejścia kończą kolejne okrążenia.
+    przejście autka przez strefę jest liczone dopiero po upływie grace period
+    pierwszego okrążenia (czas pierwszego okrążenia liczony od startu sesji);
+    wcześniejsze przejścia są pomijane. Kolejne przejścia kończą kolejne
+    okrążenia i podlegają ochronie min_lap_time.
     """
 
     def __init__(
         self,
         objects: Iterable[TrackedObject] = (),
         min_lap_time: float = 1.5,
+        first_lap_grace_time: float = 3.0,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._clock = clock
         self.min_lap_time = max(0.0, float(min_lap_time))
+        self.first_lap_grace_time = max(0.0, float(first_lap_grace_time))
         self.state: SessionState = SessionState.IDLE
         self._active_accum = 0.0
         self._running_since: float | None = None
@@ -211,6 +215,9 @@ class SessionTimer:
             return None
 
         current = self.elapsed(now)
+        if not stats.laps and current < self.first_lap_grace_time - 1e-9:
+            return None
+
         previous_total = stats.laps[-1].total_time if stats.laps else 0.0
         since_previous = current - previous_total
 
@@ -226,6 +233,12 @@ class SessionTimer:
         )
         stats.laps.append(record)
         return record
+
+    def is_first_lap_grace_active(self, now: float | None = None) -> bool:
+        """True, gdy po starcie sesji trwa jeszcze grace period pierwszego okrążenia."""
+        if self.state != SessionState.RUNNING:
+            return False
+        return self.elapsed(now) < self.first_lap_grace_time - 1e-9
 
     def current_lap_time(self, object_id: str, now: float | None = None) -> float | None:
         if self.state not in (SessionState.RUNNING, SessionState.PAUSED):

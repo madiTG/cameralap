@@ -140,6 +140,7 @@ class SessionLogger:
             "auto po 1. przejściu" if race.direction_lock_enabled else "wyłączona"
         )
 
+        timing = profile.timing.normalized()
         lines = [
             "CAMERA LAP - RAPORT SESJI",
             "=" * 60,
@@ -147,7 +148,8 @@ class SessionLogger:
             f"Kamera           : {camera_index}",
             f"Profil           : {Path(profile_file).resolve()}",
             f"Obszar aktywacji : {zone_text}",
-            f"Grace period     : {profile.timing.normalized().min_lap_time:.2f} s",
+            f"Grace period     : {timing.min_lap_time:.2f} s",
+            f"Grace 1. okr.    : {timing.first_lap_grace_time:.2f} s",
             f"Tolerancja barwy : +/-{profile.detection.normalized().hue_tolerance} (HSV)",
             f"Wyścig          : {race_text}",
             f"Starter          : {starter_text}",

@@ -14,8 +14,12 @@ zaznaczonych raz na podglądzie. Program działa na Windows i Ubuntu.
   (np. kilka naklejek),
 - wykrywanie autek na podstawie progowania HSV + filtrowania powierzchni plamki,
 - zliczanie okrążeń po wjechaniu w obszar aktywacji (z histerezą),
-- **grace period** (domyślnie 1,5 s) - ustawiany czas po przekroczeniu mety, w
-  którym kolejne okrążenie tego samego autka nie jest zaliczane,
+- **grace period między okrążeniami** (domyślnie 1,5 s) - ustawiany czas po
+  przekroczeniu mety, w którym kolejne okrążenie tego samego autka nie jest
+  zaliczane,
+- **grace period pierwszego okrążenia** (domyślnie 3 s) - początkowe okno po
+  starcie sesji, w którym przejazdy przez strefę są pomijane, żeby pierwsze
+  „przetoczenie” autka przez linię mety nie zostało policzone jako okrążenie,
 - **blokada kierunku przejazdu** (domyślnie włączona, wyłączalna) - kierunek
   wyścigu jest automatycznie ustalany po pierwszym przejściu i obowiązuje do
   końca sesji,
@@ -120,9 +124,14 @@ Jeśli kamera nie jest widoczna, sprawdź `ls -la /dev/video*`.
    - **Minimalna powierzchnia plamki (%)** - odrzuca zbyt małe plamki (szum);
    - **Maksymalna powierzchnia plamki (%)** - odrzuca duże obiekty tła w tym
      samym kolorze;
-   - **Grace period po przekroczeniu mety (domyślnie 1,5 s)** - po zaliczeniu
+   - **Grace period między okrążeniami (domyślnie 1,5 s)** - po zaliczeniu
      okrążenia przez dane autko kolejne przejście przez strefę w ciągu grace
-     period jest ignorowane (zabezpieczenie przed podwójnym zliczeniem).
+     period jest ignorowane (zabezpieczenie przed podwójnym zliczeniem);
+   - **Grace period pierwszego okrążenia (domyślnie 3 s, zakres 0-30 s)** -
+     przez ten czas od startu sesji przejścia przez strefę są pomijane
+     (zapis w raporcie jako `POMINIĘTO - grace period pierwszego okrążenia`).
+     Po jego upływie pierwsze przejście kończy okrążenie nr 1. Ustawienie 0 s
+     wyłącza ten dodatkowy okres ochronny.
 5. **Wyścig (opcjonalnie).** W zakładce **Wyścig** zaznacz **Włącz tryb
    wyścigu**, ustaw liczbę okrążeń (domyślnie 20) i wybierz tryb:
    - **Kto pierwszy** - wygrywa pierwsze autko, które ukończy ustaloną liczbę
@@ -174,9 +183,11 @@ Jeśli kamera nie jest widoczna, sprawdź `ls -la /dev/video*`.
 7. **Sesja.** Kliknij **Start sesji**. Jeśli starter jest włączony, najpierw
    odbędzie się odliczanie 5-4-3-2-1-START; bez startera pomiar startuje od
    razu. Od tego momentu:
-   - pierwsze przejście autka przez strefę kończy okrążenie nr 1 (czas liczony
-     od startu sesji),
-   - kolejne przejścia kończą kolejne okrążenia (czas od poprzedniego przejścia),
+   - przejścia w czasie **grace period pierwszego okrążenia** (domyślnie 3 s
+     od startu) są pomijane i nie tworzą okrążenia,
+   - pierwsze przejście po tym czasie kończy okrążenie nr 1 (czas liczony od
+     startu sesji), a kolejne kończą kolejne okrążenia (czas od poprzedniego
+     przejścia),
    - **Pauza** wstrzymuje zegar i ignoruje przejazdy; **Wznów** kontynuuje pomiar
      bez doliczania czasu pauzy,
    - **Zakończ sesję** zapisuje podsumowanie do raportu tekstowego.
@@ -205,7 +216,8 @@ Pliki powstają w **katalogu, z którego uruchomiono program** (bieżący katalo
 roboczy procesu; skrypty `run_windows.bat` i `run_ubuntu.sh` nie zmieniają go):
 
 - `sesja_RRRRMMDD_HHMMSS.txt` - raport tekstowy UTF-8 z danej sesji: nagłówek
-  (data, kamera, strefa, grace period, kierunek mety, ustawienia wyścigu i
+  (data, kamera, strefa, grace period między okrążeniami i pierwszego
+  okrążenia, kierunek mety, ustawienia wyścigu i
   startera, autka i kolory), wszystkie zdarzenia (start, starter, okrążenia,
   ustawienie kierunku `KIERUNEK WYŚCIGU`, pominięte przejazdy `POMINIĘTO`,
   zmiany parametrów kamery `KAMERA | ...`, pauzy, wznowienia, koniec wyścigu,
@@ -214,7 +226,8 @@ roboczy procesu; skrypty `run_windows.bat` i `run_ubuntu.sh` nie zmieniają go):
   (okrążenia, czas łączny, najlepsze okrążenie, status). Każda linia jest od
   razu zapisywana na dysk.
 - `profil_sesji.json` - profil sesji zapisywany automatycznie obok raportów:
-  autka, próbki kolorów, obszar aktywacji, parametry wykrywania, grace period,
+  autka, próbki kolorów, obszar aktywacji, parametry wykrywania, grace period
+  między okrążeniami i pierwszego okrążenia,
   ustawienia wyścigu (włączenie, liczba okrążeń, tryb, dźwiękowy starter,
   blokada kierunku), wybrana kamera oraz jej **FPS** (`camera_fps`, domyślnie
   30). Parametry kamery (zoom, ekspozycja, balans bieli itd.) nie są zapisywane
@@ -260,10 +273,18 @@ Przykładowy fragment raportu:
   (do ok. 0,8 s) nie resetują stanu. Pierwsza klatka po starcie sesji tylko
   ustala położenie autek, więc autko stojące w strefie w chwili startu nie
   dostaje natychmiastowego „darmowego” okrążenia.
-- **Grace period.** Po zaliczeniu okrążenia timer zapamiętuje jego czas. Kolejne
-  przejście tego samego autka jest liczone dopiero po upływie grace period
-  (domyślnie 1,5 s, zakres 0-20 s w zakładce **Ustawienia**). Zapobiega to
-  podwójnemu zliczeniu, gdy autko chwilowo opuści i ponownie wjedzie w strefę.
+- **Grace period pierwszego okrążenia.** Od startu sesji liczy się aktywny czas
+  (bez pauz). Przejścia przez strefę w ciągu pierwszych 3 s (domyślnie, zakres
+  0-30 s w zakładce **Ustawienia**) są ignorowane i trafiają do raportu jako
+  `POMINIĘTO - grace period pierwszego okrążenia`. Dzięki temu autko, które
+  zaraz po starcie przejedzie przez linię mety, nie dostaje fałszywego
+  okrążenia nr 1. Pierwsze przejście po upływie tego okresu kończy okrążenie
+  nr 1 (czas od startu sesji). Wartość 0 s wyłącza ochronę.
+- **Grace period między okrążeniami.** Po zaliczeniu okrążenia timer
+  zapamiętuje jego czas. Kolejne przejście tego samego autka jest liczone
+  dopiero po upływie grace period (domyślnie 1,5 s, zakres 0-20 s w zakładce
+  **Ustawienia**). Zapobiega to podwójnemu zliczeniu, gdy autko chwilowo
+  opuści i ponownie wjedzie w strefę.
 - **Kierunek przejazdu.** Przy włączonej blokadzie tracker zapamiętuje kilka
   pozycji autka sprzed wejścia do strefy i wyznacza wektor przejścia (np.
   poziomo, pionowo lub ukośnie). Pierwsze przejście w sesji ustala kierunek

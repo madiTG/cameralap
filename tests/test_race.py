@@ -36,6 +36,7 @@ class RaceTestBase(unittest.TestCase):
         self.timer = SessionTimer(
             [self.car_a, self.car_b],
             min_lap_time=0.0,
+            first_lap_grace_time=0.0,
             clock=self.clock,
         )
         self.timer.start(datetime(2026, 12, 27, 15, 0, 0))
@@ -310,6 +311,7 @@ class RaceLogTests(RaceTestBase):
 
             text = log_path.read_text(encoding="utf-8")
             self.assertIn("Grace period     : 1.50 s", text)
+            self.assertIn("Grace 1. okr.    : 3.00 s", text)
             self.assertIn("Wyścig          : 2 okr., tryb: Kto pierwszy", text)
             self.assertIn("Starter          : 5-4-3-2-1-START", text)
             self.assertIn("Kierunek mety   : auto po 1. przejściu", text)
@@ -353,6 +355,7 @@ class RaceLogTests(RaceTestBase):
             self.assertIn("Starter          : wyłączony", text)
             self.assertIn("Kierunek mety   : wyłączona", text)
             self.assertIn("Grace period     : 1.50 s", text)
+            self.assertIn("Grace 1. okr.    : 3.00 s", text)
 
 
 if __name__ == "__main__":

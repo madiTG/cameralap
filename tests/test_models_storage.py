@@ -59,9 +59,27 @@ class ModelsTests(unittest.TestCase):
 
     def test_timing_settings_are_clamped(self) -> None:
         self.assertEqual(TimingSettings().min_lap_time, 1.5)
+        self.assertEqual(TimingSettings().first_lap_grace_time, 3.0)
         self.assertEqual(TimingSettings().normalized().min_lap_time, 1.5)
+        self.assertEqual(TimingSettings().normalized().first_lap_grace_time, 3.0)
         self.assertEqual(TimingSettings(min_lap_time=-5).normalized().min_lap_time, 0.0)
         self.assertEqual(TimingSettings(min_lap_time=120).normalized().min_lap_time, 60.0)
+        self.assertEqual(
+            TimingSettings(first_lap_grace_time=-1).normalized().first_lap_grace_time,
+            0.0,
+        )
+        self.assertEqual(
+            TimingSettings(first_lap_grace_time=999).normalized().first_lap_grace_time,
+            60.0,
+        )
+        # Starszy profil bez nowego pola dostaje domyślny grace pierwszego okrążenia.
+        old = TimingSettings.from_dict({"min_lap_time": 2.0})
+        self.assertEqual(old.min_lap_time, 2.0)
+        self.assertEqual(old.first_lap_grace_time, 3.0)
+        self.assertEqual(
+            TimingSettings.from_dict({"first_lap_grace_time": "zły"}).first_lap_grace_time,
+            3.0,
+        )
 
     def test_profile_round_trip(self) -> None:
         sample = ColorSample(
@@ -80,7 +98,7 @@ class ModelsTests(unittest.TestCase):
             zone=ActivationZone(0.1, 0.2, 0.3, 0.9),
             objects=[obj],
             detection=DetectionSettings(hue_tolerance=14, sv_margin=50),
-            timing=TimingSettings(min_lap_time=2.0),
+            timing=TimingSettings(min_lap_time=2.0, first_lap_grace_time=4.5),
             race=RaceSettings(
                 enabled=True,
                 laps=30,
@@ -102,6 +120,7 @@ class ModelsTests(unittest.TestCase):
         self.assertAlmostEqual(restored.zone.x2, 0.3)
         self.assertEqual(restored.detection.hue_tolerance, 14)
         self.assertEqual(restored.timing.min_lap_time, 2.0)
+        self.assertEqual(restored.timing.first_lap_grace_time, 4.5)
         self.assertTrue(restored.race.enabled)
         self.assertEqual(restored.race.laps, 30)
         self.assertEqual(restored.race.mode, RACE_MODE_BEST_LAP)

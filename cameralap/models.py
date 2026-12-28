@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
 
-PROFILE_VERSION = 5
+PROFILE_VERSION = 6
 
 RACE_MODE_FIRST_TO_FINISH = "first_to_finish"
 RACE_MODE_BEST_LAP = "best_lap"
@@ -256,18 +256,31 @@ class TimingSettings:
     """Parametry pomiaru czasu."""
 
     min_lap_time: float = 1.5
+    first_lap_grace_time: float = 3.0
 
     def normalized(self) -> "TimingSettings":
-        return TimingSettings(min_lap_time=round(float(clamp(self.min_lap_time, 0.0, 60.0)), 2))
+        return TimingSettings(
+            min_lap_time=round(float(clamp(self.min_lap_time, 0.0, 60.0)), 2),
+            first_lap_grace_time=round(
+                float(clamp(self.first_lap_grace_time, 0.0, 60.0)), 2
+            ),
+        )
 
     def to_dict(self) -> dict[str, Any]:
-        return {"min_lap_time": self.normalized().min_lap_time}
+        settings = self.normalized()
+        return {
+            "min_lap_time": settings.min_lap_time,
+            "first_lap_grace_time": settings.first_lap_grace_time,
+        }
 
     @classmethod
     def from_dict(cls, data: Any) -> "TimingSettings":
         if not isinstance(data, dict):
             return cls()
-        return cls(min_lap_time=_safe_float(data, "min_lap_time", 1.5)).normalized()
+        return cls(
+            min_lap_time=_safe_float(data, "min_lap_time", 1.5),
+            first_lap_grace_time=_safe_float(data, "first_lap_grace_time", 3.0),
+        ).normalized()
 
 
 @dataclass
