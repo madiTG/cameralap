@@ -26,7 +26,12 @@ from .camera_controls import (
     decode_toggle,
     toggle_candidates,
 )
-from .v4l2_controls import V4L2ControlInfo, query_v4l2_controls
+from .v4l2_controls import (
+    V4L2ControlInfo,
+    V4L2FormatInfo,
+    query_v4l2_controls,
+    query_v4l2_format,
+)
 
 DEFAULT_WIDTH = 1280
 DEFAULT_HEIGHT = 720
@@ -78,6 +83,81 @@ class CameraSnapshot:
     height: int
     controls: dict[str, CameraControlState] = field(default_factory=dict)
     backend_name: str = ""
+    fourcc: str = ""
+    negotiated_fps: float = 0.0
+
+
+def decode_fourcc(value: float | int | None) -> str:
+    """Zamienia liczbę CAP_PROP_FOURCC na czytelny kod (np. MJPG, YUYV)."""
+    try:
+        raw_value = int(round(float(value)))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return ""
+    if raw_value <= 0:
+        return ""
+    try:
+        raw = raw_value.to_bytes(4, "little")
+    except OverflowError:
+        return ""
+    if not all(32 <= byte < 127 for byte in raw):
+        return ""
+    return raw.decode("ascii").strip()
+
+
+_UNCOMPRESSED_BPP: dict[str, float] = {
+    "YUYV": 2.0,
+    "YUY2": 2.0,
+    "UYVY": 2.0,
+    "NV12": 1.5,
+    "NV21": 1.5,
+    "RGB3": 3.0,
+    "BGR3": 3.0,
+    "RGB": 3.0,
+    "BGR": 3.0,
+}
+_COMPRESSED_FORMATS = {"MJPG", "JPEG", "H264", "H265", "HEVC"}
+
+
+def format_stream_diagnostics(snap: CameraSnapshot, requested_fps: float) -> str:
+    """Buduje czytelny opis trybu strumienia do zakładki Kamera."""
+    if snap.state == "live":
+        fmt = snap.fourcc or "nieznany"
+        req_fps = int(round(float(requested_fps)))
+        fps_text = f"{snap.fps:.1f}" if snap.fps > 0 else "--"
+        parts = [
+            f"{snap.width}x{snap.height}",
+            f"format: {fmt}",
+        ]
+        if snap.backend_name:
+            parts.append(f"backend: {snap.backend_name}")
+        mode_info = f"FPS: {fps_text} (żądane {req_fps}"
+        if snap.negotiated_fps > 0:
+            mode_info += f", tryb {snap.negotiated_fps:.1f}"
+        mode_info += ")"
+        parts.append(mode_info)
+        upper = fmt.upper()
+        if upper in _COMPRESSED_FORMATS:
+            parts.append("strumień: kompresowany")
+        elif upper in _UNCOMPRESSED_BPP and snap.width > 0 and snap.height > 0:
+            bpp = _UNCOMPRESSED_BPP[upper]
+            calc_fps = snap.fps if snap.fps > 0 else float(max(1, req_fps))
+            mbps_now = snap.width * snap.height * bpp * calc_fps * 8 / 1_000_000.0
+            mbps_req = (
+                snap.width * snap.height * bpp * float(max(1, req_fps)) * 8 / 1_000_000.0
+            )
+            parts.append(
+                f"strumień: niekompresowany ~{mbps_now:.0f} Mb/s "
+                f"(przy {req_fps} FPS ~{mbps_req:.0f} Mb/s)"
+            )
+        elif upper:
+            parts.append("strumień: nieznany")
+        else:
+            parts.append("strumień: brak informacji o formacie")
+        return "Diagnostyka: " + " | ".join(parts)
+    if snap.state == "connecting":
+        backend = f" ({snap.backend_name})" if snap.backend_name else ""
+        return f"Diagnostyka: łączenie{backend}..."
+    return "Diagnostyka: brak obrazu z kamery."
 
 
 @dataclass
@@ -230,6 +310,8 @@ class CameraStream:
         self._height = 0
         self._controls: dict[str, CameraControlState] = {}
         self._backend_name = ""
+        self._fourcc = ""
+        self._negotiated_fps = 0.0
         self._commands: queue.Queue[_CameraCommand] = queue.Queue()
 
     def start(self) -> None:
@@ -266,6 +348,8 @@ class CameraStream:
                 height=self._height,
                 controls=dict(self._controls),
                 backend_name=self._backend_name,
+                fourcc=self._fourcc,
+                negotiated_fps=self._negotiated_fps,
             )
 
     def set_control(self, key: str, value: float, timeout: float = 1.0) -> bool:
@@ -316,6 +400,8 @@ class CameraStream:
             if state in ("stopped", "error"):
                 self._controls = {}
                 self._backend_name = ""
+                self._fourcc = ""
+                self._negotiated_fps = 0.0
         if state in ("stopped", "error"):
             self._fail_pending_commands()
 
@@ -457,6 +543,36 @@ class CameraStream:
                     ranges=control_ranges,
                 )
 
+                # Format i wynegocjowany FPS: na V4L2 pytamy natywnie
+                # (VIDIOC_G_FMT/G_PARM), z awaryjnym odczytem z OpenCV.
+                format_info: V4L2FormatInfo | None = None
+                if backend_kind(backend_name) == "v4l2":
+                    try:
+                        format_info = query_v4l2_format(self.index)
+                    except Exception:
+                        format_info = None
+                if format_info is not None:
+                    frame_h, frame_w = frame.shape[:2]
+                    if (format_info.width, format_info.height) != (
+                        int(frame_w),
+                        int(frame_h),
+                    ):
+                        # Osobny deskryptor zwrócił inny format niż realnie
+                        # dekodowane klatki — wtedy ufamy OpenCV.
+                        format_info = None
+                fourcc_name = format_info.pixel_format if format_info else ""
+                if not fourcc_name:
+                    try:
+                        fourcc_name = decode_fourcc(capture.get(cv2.CAP_PROP_FOURCC))
+                    except Exception:
+                        fourcc_name = ""
+                negotiated_fps = float(format_info.fps) if format_info else 0.0
+                if negotiated_fps <= 0.0:
+                    try:
+                        negotiated_fps = float(capture.get(cv2.CAP_PROP_FPS))
+                    except Exception:
+                        negotiated_fps = 0.0
+
                 first_time = time.monotonic()
                 with self._lock:
                     self._frame = frame
@@ -467,6 +583,8 @@ class CameraStream:
                     self._width = int(frame.shape[1])
                     self._height = int(frame.shape[0])
                     self._backend_name = backend_name
+                    self._fourcc = fourcc_name
+                    self._negotiated_fps = negotiated_fps
                     self._controls = controls
 
                 # FPS mierzymy jako średnią w oknie 0,5 s. Pojedyncze odstępy

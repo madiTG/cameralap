@@ -28,6 +28,8 @@ from cameralap.v4l2_controls import (
     V4L2_CIDS,
     VIDIOC_QUERYCTRL,
     V4L2ControlInfo,
+    parse_format_reply,
+    parse_parm_fps,
     parse_query_reply,
     query_device_controls,
 )
@@ -354,6 +356,7 @@ class CameraStreamControlsTests(unittest.TestCase):
             if camera_prop_id(BY_KEY[key]) is not None
         }
         allowed_props.add(cv2.CAP_PROP_FOURCC)
+        allowed_props.add(cv2.CAP_PROP_FPS)
         with mock.patch.object(
             camera_module, "camera_backends", return_value=[cv2.CAP_V4L2]
         ), mock.patch.object(
@@ -653,6 +656,85 @@ class CameraStreamControlsTests(unittest.TestCase):
         with camera_module._quiet_opencv_logs():
             self.assertEqual(logging.getLogLevel(), logging.LOG_LEVEL_SILENT)
         self.assertEqual(logging.getLogLevel(), before)
+
+
+class V4L2FormatParsingTests(unittest.TestCase):
+    def test_parse_format_reply(self):
+        offset = v4l2_module._FORMAT_PAYLOAD_OFFSET
+        data = bytearray(208)
+        struct.pack_into("=I", data, 0, 1)
+        pixelformat = int.from_bytes(b"MJPG", "little")
+        struct.pack_into(
+            "=IIIIIII", data, offset, 1280, 720, pixelformat, 1, 0, 1843200, 8
+        )
+        self.assertEqual(
+            parse_format_reply(bytes(data)),
+            (1280, 720, "MJPG", 0, 1843200),
+        )
+
+    def test_parse_parm_fps(self):
+        data = bytearray(204)
+        struct.pack_into("=IIIII", data, 0, 1, 0, 0, 1, 30)
+        self.assertAlmostEqual(parse_parm_fps(bytes(data)), 30.0)
+        struct.pack_into("=IIIII", data, 0, 1, 0, 0, 1, 0)
+        self.assertEqual(parse_parm_fps(bytes(data)), 0.0)
+        self.assertEqual(parse_parm_fps(b""), 0.0)
+
+
+class StreamDiagnosticsTests(unittest.TestCase):
+    def test_decode_fourcc(self):
+        self.assertEqual(camera_module.decode_fourcc(cv2.VideoWriter_fourcc(*"MJPG")), "MJPG")
+        self.assertEqual(camera_module.decode_fourcc(cv2.VideoWriter_fourcc(*"YUYV")), "YUYV")
+        self.assertEqual(camera_module.decode_fourcc(22), "")
+        self.assertEqual(camera_module.decode_fourcc(None), "")
+
+    def test_diagnostics_shows_uncompressed_bandwidth(self):
+        snap = camera_module.CameraSnapshot(
+            None,
+            1,
+            "live",
+            "",
+            15.0,
+            1280,
+            720,
+            fourcc="YUYV",
+            backend_name="V4L2",
+            negotiated_fps=30.0,
+        )
+        text = camera_module.format_stream_diagnostics(snap, 30.0)
+        self.assertIn("1280x720", text)
+        self.assertIn("format: YUYV", text)
+        self.assertIn("backend: V4L2", text)
+        self.assertIn("FPS: 15.0", text)
+        self.assertIn("~221 Mb/s", text)
+        self.assertIn("442 Mb/s", text)
+
+    def test_diagnostics_shows_compressed_format(self):
+        snap = camera_module.CameraSnapshot(
+            None,
+            1,
+            "live",
+            "",
+            30.0,
+            1280,
+            720,
+            fourcc="MJPG",
+            backend_name="V4L2",
+            negotiated_fps=30.0,
+        )
+        text = camera_module.format_stream_diagnostics(snap, 30.0)
+        self.assertIn("format: MJPG", text)
+        self.assertIn("strumień: kompresowany", text)
+        self.assertNotIn("Mb/s", text)
+
+    def test_diagnostics_connecting(self):
+        snap = camera_module.CameraSnapshot(
+            None, 0, "connecting", "", 0.0, 0, 0, backend_name="MSMF"
+        )
+        self.assertEqual(
+            camera_module.format_stream_diagnostics(snap, 30.0),
+            "Diagnostyka: łączenie (MSMF)...",
+        )
 
 
 if __name__ == "__main__":

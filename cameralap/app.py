@@ -15,7 +15,12 @@ from PIL import Image, ImageTk
 from tkinter import font as tkfont
 from tkinter import messagebox, simpledialog, ttk
 
-from .camera import CameraSnapshot, CameraStream, enumerate_cameras
+from .camera import (
+    CameraSnapshot,
+    CameraStream,
+    enumerate_cameras,
+    format_stream_diagnostics,
+)
 from .camera_controls import (
     SCALE_SPECS,
     TOGGLE_SPECS,
@@ -1495,8 +1500,16 @@ class CameraLapApp:
             justify="left",
         ).grid(row=0, column=2, sticky="w", padx=(10, 0))
 
+        self.camera_diag_var = tk.StringVar(value="Diagnostyka: brak danych.")
+        ttk.Label(
+            inner,
+            textvariable=self.camera_diag_var,
+            wraplength=530,
+            justify="left",
+        ).grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+
         toggles_frame = ttk.Frame(inner)
-        toggles_frame.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        toggles_frame.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 8))
         for index, spec in enumerate(TOGGLE_SPECS):
             var = tk.BooleanVar(value=spec.default >= 0.5)
             self._camera_toggle_vars[spec.key] = var
@@ -1511,9 +1524,9 @@ class CameraLapApp:
         toggles_frame.columnconfigure(3, weight=1)
 
         left = ttk.Frame(inner)
-        left.grid(row=2, column=0, sticky="nsew", padx=(0, 8))
+        left.grid(row=3, column=0, sticky="nsew", padx=(0, 8))
         right = ttk.Frame(inner)
-        right.grid(row=2, column=1, sticky="nsew", padx=(8, 0))
+        right.grid(row=3, column=1, sticky="nsew", padx=(8, 0))
         left.columnconfigure(0, weight=1)
         right.columnconfigure(0, weight=1)
 
@@ -1573,7 +1586,7 @@ class CameraLapApp:
                 row += 1
 
         bottom = ttk.Frame(inner)
-        bottom.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        bottom.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(4, 0))
         bottom.columnconfigure(1, weight=1)
         self.camera_read_btn = ttk.Button(
             bottom,
@@ -1601,7 +1614,7 @@ class CameraLapApp:
             style="Muted.TLabel",
             wraplength=530,
             justify="left",
-        ).grid(row=4, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        ).grid(row=5, column=0, columnspan=2, sticky="ew", pady=(8, 0))
 
         self._reset_camera_controls_panel()
 
@@ -2369,18 +2382,7 @@ class CameraLapApp:
             return
 
         if snap.state == "connecting":
-            if self._last_camera_state != "connecting":
-                self._last_camera_state = "connecting"
-                self.camera_info_var.set(
-                    f"Kamera {self._camera_index_connected}: łączenie..."
-                )
-            elif snap.backend_name:
-                backend_text = (
-                    f"Kamera {self._camera_index_connected}: "
-                    f"łączenie ({snap.backend_name})..."
-                )
-                if self.camera_info_var.get() != backend_text:
-                    self.camera_info_var.set(backend_text)
+            self._last_camera_state = "connecting"
             return
 
         if snap.state != "live":
@@ -2848,7 +2850,8 @@ class CameraLapApp:
                 fps_text = f"{snap.fps:.1f} FPS" if snap.fps > 0 else "-- FPS"
                 text = f"Kamera {idx}  |  {snap.width}x{snap.height}  |  {fps_text}"
             elif snap.state == "connecting":
-                text = f"Kamera {idx}: łączenie..."
+                backend = f" ({snap.backend_name})" if snap.backend_name else ""
+                text = f"Kamera {idx}: łączenie{backend}..."
             else:
                 text = f"Kamera {idx}: brak obrazu"
         if self._frozen:
@@ -2856,6 +2859,15 @@ class CameraLapApp:
         if text != self._camera_info_text:
             self._camera_info_text = text
             self.camera_info_var.set(text)
+        if hasattr(self, "camera_diag_var"):
+            if self.camera is None:
+                diag = "Diagnostyka: kamera niepodłączona."
+            else:
+                diag = format_stream_diagnostics(
+                    self._camera_snapshot, self.profile.camera_fps
+                )
+            if self.camera_diag_var.get() != diag:
+                self.camera_diag_var.set(diag)
 
     # ------------------------------------------------------------------
     # Zaznaczanie na podglądzie

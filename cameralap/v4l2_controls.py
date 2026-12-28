@@ -43,6 +43,15 @@ _QUERYCTRL_FORMAT = "=II32siiiiIII"
 # _IOWR('V', 36, struct v4l2_queryctrl)
 VIDIOC_QUERYCTRL = (3 << 30) | (_QUERYCTRL_SIZE << 16) | (ord("V") << 8) | 36
 
+# struct v4l2_format ma 208 B na 64-bit i 204 B na 32-bit (unia zawiera wskaźniki).
+_PTR_SIZE = struct.calcsize("P")
+_FORMAT_STRUCT_SIZE = 208 if _PTR_SIZE == 8 else 204
+_FORMAT_PAYLOAD_OFFSET = 8 if _PTR_SIZE == 8 else 4
+_PARM_STRUCT_SIZE = 204
+V4L2_BUF_TYPE_VIDEO_CAPTURE = 1
+VIDIOC_G_FMT = (3 << 30) | (_FORMAT_STRUCT_SIZE << 16) | (ord("V") << 8) | 4
+VIDIOC_G_PARM = (3 << 30) | (_PARM_STRUCT_SIZE << 16) | (ord("V") << 8) | 21
+
 
 @dataclass(frozen=True)
 class V4L2ControlInfo:
@@ -54,6 +63,18 @@ class V4L2ControlInfo:
     default: float
     flags: int = 0
     writable: bool = True
+
+
+@dataclass(frozen=True)
+class V4L2FormatInfo:
+    """Aktualny format strumienia V4L2 (VIDIOC_G_FMT + VIDIOC_G_PARM)."""
+
+    pixel_format: str
+    width: int
+    height: int
+    fps: float = 0.0
+    bytes_per_line: int = 0
+    size_image: int = 0
 
 
 def parse_query_reply(data: bytes) -> V4L2ControlInfo | None:
@@ -90,6 +111,136 @@ def parse_query_reply(data: bytes) -> V4L2ControlInfo | None:
         flags=int(flags),
         writable=writable,
     )
+
+
+def _pixel_format_text(value: int) -> str:
+    try:
+        raw = int(value).to_bytes(4, "little")
+    except (OverflowError, ValueError):
+        return ""
+    if not all(32 <= byte < 127 for byte in raw):
+        return ""
+    return raw.decode("ascii").strip()
+
+
+def parse_format_reply(data: bytes) -> tuple[int, int, str, int, int] | None:
+    """Parsuje VIDIOC_G_FMT -> (szerokość, wysokość, fourcc, bytesperline, sizeimage)."""
+    if len(data) < _FORMAT_PAYLOAD_OFFSET + 28:
+        return None
+    try:
+        (
+            width,
+            height,
+            pixelformat,
+            _field,
+            bytesperline,
+            sizeimage,
+            _colorspace,
+        ) = struct.unpack_from("=IIIIIII", bytes(data), _FORMAT_PAYLOAD_OFFSET)
+    except struct.error:
+        return None
+    if width <= 0 or height <= 0:
+        return None
+    return (
+        int(width),
+        int(height),
+        _pixel_format_text(pixelformat),
+        int(bytesperline),
+        int(sizeimage),
+    )
+
+
+def parse_parm_fps(data: bytes) -> float:
+    """Parsuje VIDIOC_G_PARM -> FPS (0.0, gdy brak danych)."""
+    if len(data) < 20:
+        return 0.0
+    try:
+        _type, _capability, _capturemode, numerator, denominator = struct.unpack_from(
+            "=IIIII", bytes(data), 0
+        )
+    except struct.error:
+        return 0.0
+    if numerator <= 0 or denominator <= 0:
+        return 0.0
+    fps = denominator / numerator
+    if not (0.0 < fps < 1000.0):
+        return 0.0
+    return float(fps)
+
+
+def query_device_format(device_path: str) -> V4L2FormatInfo | None:
+    """Odczytuje aktualny format i FPS strumienia V4L2 z urządzenia."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        import fcntl
+    except ImportError:
+        return None
+
+    fd = None
+    for flags in (os.O_RDWR | os.O_NONBLOCK, os.O_RDONLY | os.O_NONBLOCK):
+        try:
+            fd = os.open(device_path, flags)
+            break
+        except OSError:
+            continue
+    if fd is None:
+        return None
+
+    try:
+        buf = bytearray(_FORMAT_STRUCT_SIZE)
+        struct.pack_into("=I", buf, 0, V4L2_BUF_TYPE_VIDEO_CAPTURE)
+        try:
+            reply = fcntl.ioctl(fd, VIDIOC_G_FMT, buf, True)
+        except OSError:
+            return None
+        data = (
+            reply
+            if isinstance(reply, (bytes, bytearray)) and len(reply) >= _FORMAT_STRUCT_SIZE
+            else bytes(buf)
+        )
+        parsed = parse_format_reply(data)
+        if parsed is None:
+            return None
+        width, height, pixel_format, bytes_per_line, size_image = parsed
+
+        fps = 0.0
+        try:
+            pbuf = bytearray(_PARM_STRUCT_SIZE)
+            struct.pack_into("=I", pbuf, 0, V4L2_BUF_TYPE_VIDEO_CAPTURE)
+            try:
+                preply = fcntl.ioctl(fd, VIDIOC_G_PARM, pbuf, True)
+            except OSError:
+                preply = None
+            pdata = (
+                preply
+                if isinstance(preply, (bytes, bytearray)) and len(preply) >= _PARM_STRUCT_SIZE
+                else bytes(pbuf)
+            )
+            fps = parse_parm_fps(pdata)
+        except Exception:
+            fps = 0.0
+
+        return V4L2FormatInfo(
+            pixel_format=pixel_format,
+            width=width,
+            height=height,
+            fps=fps,
+            bytes_per_line=bytes_per_line,
+            size_image=size_image,
+        )
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def query_v4l2_format(index: int) -> V4L2FormatInfo | None:
+    """Odczytuje format dla kamery o indeksie OpenCV (/dev/videoN)."""
+    if not sys.platform.startswith("linux"):
+        return None
+    return query_device_format(f"/dev/video{int(index)}")
 
 
 def query_device_controls(device_path: str) -> dict[str, V4L2ControlInfo] | None:

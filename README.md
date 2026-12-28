@@ -171,6 +171,14 @@ Jeśli kamera nie jest widoczna, sprawdź `ls -la /dev/video*`.
      próbowany awaryjnie. Rzeczywisty FPS widać na pasku informacyjnym kamery;
      podczas łączenia pokazywana jest nazwa używanego backendu, np.
      `łączenie (MSMF)...`.
+   - **Diagnostyka strumienia** - linia pod wyborem FPS pokazuje na żywo:
+     rozdzielczość, **format** (`MJPG`, `YUYV`, `YUY2`, ...), backend
+     (`V4L2`/`MSMF`/`DSHOW`), zmierzony FPS, żądany FPS i FPS wynegocjowany
+     przez kamerę, a dla formatów niekompresowanych także szacowaną
+     przepływność (np. `~221 Mb/s (przy 30 FPS ~442 Mb/s)`). Na Linuxie format
+     i FPS są odczytywane natywnie przez `VIDIOC_G_FMT`/`VIDIOC_G_PARM`
+     (z awaryjnym odczytem z OpenCV). Pozwala to szybko rozpoznać, czy niski
+     FPS wynika z formatu YUYV i braku przepustowości USB 2.0.
    - **Auto ekspozycja**, **Auto balans bieli**, **Autofokus** - przełączniki
      trybów automatycznych; przy włączonym trybie automatycznym powiązany suwak
      jest blokowany,
@@ -180,7 +188,7 @@ Jeśli kamera nie jest widoczna, sprawdź `ls -la /dev/video*`.
    Wartość suwaka jest wysyłana do kamery po zwolnieniu przycisku myszy.
    Przycisk **Odczytaj z kamery** ponownie odczytuje aktualne wartości.
    Dostępność i zakresy zależą od kamery, sterownika i backendu (Windows:
-   DirectShow, Linux: V4L2). Parametry nieobsługiwane przez kamerę zostaną
+   MSMF, awaryjnie DirectShow; Linux: V4L2). Parametry nieobsługiwane przez kamerę zostaną
    wyszarzone z etykietą `niedostępne`. Dla ekspozycji DirectShow używa
    wykładnika log2 (np. `-5 EV` = ok. 31 ms), a V4L2/MSMF jednostek 100 us.
    W kamerach USB ISO jest zwykle realizowane przez wzmocnienie (**Gain**).
