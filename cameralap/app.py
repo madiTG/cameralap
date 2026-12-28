@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 import sys
 import threading
 import time
@@ -19,6 +20,7 @@ from tkinter import messagebox, simpledialog, ttk
 from .camera import (
     CameraSnapshot,
     CameraStream,
+    camera_display_name,
     enumerate_cameras,
     format_stream_diagnostics,
 )
@@ -666,13 +668,15 @@ class CameraLapApp:
         ttk.Label(header, text="Kamera:").grid(row=0, column=1, sticky="w", padx=(0, 4))
 
         initial_indices = sorted(set(range(0, 4)) | {int(self.profile.camera_index)})
-        self.camera_var = tk.StringVar(value=f"Kamera {self.profile.camera_index}")
+        self.camera_var = tk.StringVar(
+            value=self._camera_label_for(int(self.profile.camera_index))
+        )
         self.camera_combo = ttk.Combobox(
             header,
             textvariable=self.camera_var,
             state="readonly",
-            width=12,
-            values=[f"Kamera {i}" for i in initial_indices],
+            width=20,
+            values=[self._camera_label_for(i) for i in initial_indices],
         )
         self.camera_combo.grid(row=0, column=2, sticky="w")
         self.camera_combo.bind("<<ComboboxSelected>>", self._on_camera_selected)
@@ -1771,8 +1775,10 @@ class CameraLapApp:
                 parent=self.root,
             )
             return
+        name = camera_display_name(index)
+        title = f"Kamera {index}" + (f" ({name})" if name else "")
         lines = [
-            f"Kamera {index} (/dev/video{index}) — dostępne tryby V4L2:",
+            f"{title} (/dev/video{index}) — dostępne tryby V4L2:",
             "",
         ]
         for mode in modes:
@@ -2245,27 +2251,48 @@ class CameraLapApp:
     # Skanowanie i obsługa kamery
     # ------------------------------------------------------------------
 
-    def _camera_index_from_ui(self) -> int:
-        text = self.camera_var.get().strip()
-        digits = "".join(ch for ch in text if ch.isdigit())
+    @staticmethod
+    def _camera_label_for(index: int) -> str:
+        index = int(index)
+        name = camera_display_name(index)
+        return f"Kamera {index}: {name}" if name else f"Kamera {index}"
+
+    @staticmethod
+    def _camera_index_from_label(text: str) -> int | None:
+        match = re.search(r"Kamera\s+(\d+)", str(text))
+        if match:
+            return int(match.group(1))
+        digits = "".join(ch for ch in str(text) if ch.isdigit())
         if digits:
             return int(digits)
+        return None
+
+    def _camera_index_from_ui(self) -> int:
+        parsed = self._camera_index_from_label(self.camera_var.get().strip())
+        if parsed is not None:
+            return parsed
         return int(self.profile.camera_index)
 
     def _set_camera_combo_value(self, index: int) -> None:
         index = int(index)
         values = list(self.camera_combo["values"] or ())
-        label = f"Kamera {index}"
-        if label not in values:
+        target = None
+        for value in values:
+            parsed = self._camera_index_from_label(str(value))
+            if parsed == index:
+                target = str(value)
+                break
+        if target is None:
+            target = self._camera_label_for(index)
             pairs = []
             for value in values:
-                digits = "".join(ch for ch in str(value) if ch.isdigit())
-                pairs.append((int(digits) if digits else 0, str(value)))
-            pairs.append((index, label))
+                parsed = self._camera_index_from_label(str(value))
+                pairs.append((parsed if parsed is not None else 0, str(value)))
+            pairs.append((index, target))
             pairs.sort(key=lambda item: item[0])
             values = [text for _, text in pairs]
             self.camera_combo["values"] = values
-        self.camera_var.set(label)
+        self.camera_var.set(target)
 
     def _refresh_cameras_clicked(self) -> None:
         if self.timer.state == SessionState.RUNNING or self._selection_mode is not None:
@@ -2346,8 +2373,10 @@ class CameraLapApp:
             wanted = self._camera_index_from_ui()
             target = wanted if wanted in indices else min(indices)
 
-        self.camera_combo["values"] = [f"Kamera {i}" for i in sorted(indices)]
-        self.camera_var.set(f"Kamera {target}")
+        self.camera_combo["values"] = [
+            self._camera_label_for(i) for i in sorted(indices)
+        ]
+        self.camera_var.set(self._camera_label_for(target))
         self._update_action_states()
 
         if connect_after and self.camera is None and not self.timer.is_active:

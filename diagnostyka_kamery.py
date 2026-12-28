@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import os
 import platform
+import re
 import sys
 import time
 from datetime import datetime
@@ -88,6 +89,72 @@ def _sysfs_camera_name(index: int) -> str:
 
 def _video_devices() -> list[str]:
     return sorted(str(path) for path in Path("/dev").glob("video*"))
+
+
+def _video_nodes() -> list[tuple[int, str]]:
+    nodes: dict[int, str] = {}
+    for path in Path("/dev").glob("video*"):
+        match = re.search(r"(\d+)$", path.name)
+        if match:
+            index = int(match.group(1))
+            nodes[index] = _sysfs_camera_name(index)
+    return sorted(nodes.items())
+
+
+def _node_formats(index: int) -> list[str]:
+    if v4l2_module is None:
+        return []
+    try:
+        modes = v4l2_module.enumerate_v4l2_modes(index)
+    except Exception:
+        return []
+    formats: list[str] = []
+    for mode in modes or []:
+        if mode.pixel_format not in formats:
+            formats.append(mode.pixel_format)
+    return formats
+
+
+def _choose_camera_index(requested: int | None) -> tuple[int, str]:
+    if requested is not None:
+        return max(0, int(requested)), "podany w --index"
+    if not sys.platform.startswith("linux"):
+        return 0, "domyślny (poza Linuxem)"
+    capture: list[tuple[int, str]] = []
+    for index, name in _video_nodes():
+        if _node_formats(index):
+            capture.append((index, name))
+    for index, name in capture:
+        low = name.lower()
+        if any(key in low for key in ("w90", "xiaomi", "imilab")):
+            return index, f"automatycznie: nazwa zawiera W90/Xiaomi ({name or '?'})"
+    for index, name in capture:
+        low = name.lower()
+        if "hp" not in low and "built-in" not in low and "integrated" not in low:
+            return index, f"automatycznie: pierwsza zewnętrzna kamera ({name or '?'})"
+    if capture:
+        return capture[0][0], f"automatycznie: pierwsza kamera ({capture[0][1] or '?'})"
+    return 0, "domyślny (nie znaleziono kamer)"
+
+
+def write_video_devices(report: Report) -> None:
+    report.line("")
+    report.line("=== URZĄDZENIA /dev/video* ===")
+    if not sys.platform.startswith("linux"):
+        report.line("Brak /dev/video* (skrypt uruchomiony poza Linuxem).")
+        return
+    nodes = _video_nodes()
+    if not nodes:
+        report.line("Brak urządzeń /dev/video*.")
+        return
+    for index, name in nodes:
+        formats = _node_formats(index)
+        formats_text = (
+            ", ".join(formats)
+            if formats
+            else "brak trybów przechwytywania (np. węzeł metadanych)"
+        )
+        report.line(f"  video{index}: {name or '?'} [{formats_text}]")
 
 
 def _format_fourcc(value) -> str:
@@ -307,7 +374,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Diagnostyka kamery Camera Lap (zapisuje wynik do pliku)."
     )
-    parser.add_argument("--index", type=int, default=0, help="indeks kamery (domyślnie 0)")
+    parser.add_argument(
+        "--index",
+        type=int,
+        default=None,
+        help="indeks kamery (domyślnie automatycznie: W90/Xiaomi, jeśli wykryta)",
+    )
     parser.add_argument(
         "--output",
         type=Path,
@@ -323,7 +395,7 @@ def main() -> int:
         help="pomiń testy otwierania kamery (tylko informacje o systemie i trybach)",
     )
     args = parser.parse_args()
-    index = max(0, int(args.index))
+    index, selection_reason = _choose_camera_index(args.index)
     seconds = max(0.5, float(args.seconds))
 
     report = Report(args.output)
@@ -346,13 +418,14 @@ def main() -> int:
         report.line(f"Katalog repo     : {ROOT}")
         if sys.platform.startswith("linux"):
             report.line(f"/dev/video*      : {', '.join(_video_devices()) or 'brak'}")
-        report.line(f"Indeks kamery    : {index}")
+        report.line(f"Indeks kamery    : {index} ({selection_reason})")
         cam_name = _sysfs_camera_name(index)
         if cam_name:
             report.line(f"Nazwa kamery     : {cam_name}")
         report.line("")
         report.line("UWAGA: uruchom bez otwartej aplikacji Camera Lap.")
 
+        write_video_devices(report)
         write_modes(report, index)
         write_controls(report, index)
 
@@ -404,10 +477,14 @@ def main() -> int:
                     "kamery/sterownika.")
         report.line("- Jeśli surowy test daje ~30 FPS, a CameraStream/aplikacja ~15 FPS, "
                     "problemem jest obciążenie CPU lub pętla aplikacji.")
+        report.line("- Jeśli w sekcji URZĄDZENIA /dev/video* jest inna kamera "
+                    "(np. Xiaomi W90) pod innym indeksem, uruchom ponownie: "
+                    "'.venv/bin/python diagnostyka_kamery.py --index N "
+                    "--output diagnostyka_w90.txt'.")
         report.line("")
         report.line(f"Zapisano wynik: {args.output}")
         report.line("Aby przesłać wynik na drugi laptop:")
-        report.line("  git add diagnostyka_kamery.txt")
+        report.line(f"  git add {args.output.name}")
         report.line('  git commit -m "Diagnostyka kamery"')
         report.line("  git push")
     finally:

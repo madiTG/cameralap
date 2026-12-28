@@ -11,6 +11,7 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -223,6 +224,31 @@ def _capture_lock_for(index: int) -> threading.Lock:
     """Zwraca wspólną blokadę dostępu do kamery o danym indeksie."""
     with _CAPTURE_LOCKS_GUARD:
         return _CAPTURE_LOCKS.setdefault(int(index), threading.Lock())
+
+
+def camera_display_name(index: int) -> str:
+    """Czytelna nazwa kamery (Linux: /sys/class/video4linux/videoN/name).
+
+    Na Windows i innych systemach zwraca pusty napis (OpenCV nie udostępnia
+    nazw urządzeń). Powtórzone prefiksy typu ``X: X`` są skracane do ``X``.
+    """
+    if not sys.platform.startswith("linux"):
+        return ""
+    try:
+        name = Path(
+            f"/sys/class/video4linux/video{int(index)}/name"
+        ).read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+    if not name:
+        return ""
+    parts = [part.strip() for part in name.split(":") if part.strip()]
+    if len(parts) == 2 and parts[0].casefold() == parts[1].casefold():
+        name = parts[0]
+    name = " ".join(name.split())
+    if len(name) > 26:
+        name = name[:25].rstrip() + "…"
+    return name
 
 
 def _candidate_indices() -> list[int]:
