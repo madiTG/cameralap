@@ -11,7 +11,13 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
 
-PROFILE_VERSION = 6
+PROFILE_VERSION = 7
+
+CAMERA_RESOLUTIONS: tuple[tuple[int, int], ...] = (
+    (1280, 720),
+    (1920, 1080),
+    (640, 480),
+)
 
 RACE_MODE_FIRST_TO_FINISH = "first_to_finish"
 RACE_MODE_BEST_LAP = "best_lap"
@@ -21,6 +27,14 @@ RACE_MODES = (RACE_MODE_FIRST_TO_FINISH, RACE_MODE_BEST_LAP)
 def clamp(value: float, low: float, high: float) -> float:
     """Ogranicza wartość do przedziału [low, high]."""
     return max(low, min(high, value))
+
+
+def _normalize_camera_resolution(width: Any, height: Any) -> tuple[int, int]:
+    try:
+        pair = (int(width), int(height))
+    except (TypeError, ValueError):
+        return 1280, 720
+    return pair if pair in CAMERA_RESOLUTIONS else (1280, 720)
 
 
 def _safe_float(data: dict[str, Any], key: str, default: float) -> float:
@@ -339,6 +353,8 @@ class Profile:
     version: int = PROFILE_VERSION
     camera_index: int = 0
     camera_fps: int = 30
+    camera_width: int = 1280
+    camera_height: int = 720
     zone: ActivationZone | None = None
     objects: list[TrackedObject] = field(default_factory=list)
     detection: DetectionSettings = field(default_factory=DetectionSettings)
@@ -353,10 +369,15 @@ class Profile:
         return None
 
     def to_dict(self) -> dict[str, Any]:
+        width, height = _normalize_camera_resolution(
+            self.camera_width, self.camera_height
+        )
         return {
             "version": PROFILE_VERSION,
             "camera_index": int(max(0, self.camera_index)),
             "camera_fps": int(clamp(int(self.camera_fps), 5, 240)),
+            "camera_width": width,
+            "camera_height": height,
             "zone": self.zone.to_dict() if self.zone is not None else None,
             "objects": [obj.to_dict() for obj in self.objects],
             "detection": self.detection.to_dict(),
@@ -372,6 +393,9 @@ class Profile:
 
         camera_index = int(clamp(_safe_int(data, "camera_index", 0), 0, 99))
         camera_fps = int(clamp(_safe_int(data, "camera_fps", 30), 5, 240))
+        camera_width, camera_height = _normalize_camera_resolution(
+            data.get("camera_width", 1280), data.get("camera_height", 720)
+        )
 
         zone: ActivationZone | None = None
         raw_zone = data.get("zone")
@@ -399,6 +423,8 @@ class Profile:
             version=PROFILE_VERSION,
             camera_index=camera_index,
             camera_fps=camera_fps,
+            camera_width=camera_width,
+            camera_height=camera_height,
             zone=zone,
             objects=objects,
             detection=DetectionSettings.from_dict(data.get("detection")),

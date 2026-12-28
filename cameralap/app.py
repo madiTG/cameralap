@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import sys
 import threading
 import time
 import traceback
@@ -31,6 +32,7 @@ from .camera_controls import (
 )
 from .colors import ColorTracker, Detection, build_color_sample, suggest_color_name
 from .models import (
+    CAMERA_RESOLUTIONS,
     RACE_MODE_BEST_LAP,
     RACE_MODE_FIRST_TO_FINISH,
     ActivationZone,
@@ -42,6 +44,7 @@ from .models import (
     TrackedObject,
     clamp,
 )
+from .v4l2_controls import enumerate_v4l2_modes
 from .sound import (
     COUNTDOWN_TONE_HZ,
     COUNTDOWN_TONE_MS,
@@ -1471,7 +1474,7 @@ class CameraLapApp:
 
         fps_bar = ttk.Frame(inner)
         fps_bar.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 7))
-        fps_bar.columnconfigure(2, weight=1)
+        fps_bar.columnconfigure(4, weight=1)
         ttk.Label(fps_bar, text="FPS kamery:").grid(
             row=0, column=0, sticky="w", padx=(0, 6)
         )
@@ -1489,16 +1492,35 @@ class CameraLapApp:
         self.camera_fps_combo.bind(
             "<<ComboboxSelected>>", self._on_camera_fps_selected
         )
+        ttk.Label(fps_bar, text="Rozdzielczość:").grid(
+            row=0, column=2, sticky="w", padx=(12, 6)
+        )
+        initial_res = f"{self.profile.camera_width}x{self.profile.camera_height}"
+        res_choices = [f"{w}x{h}" for w, h in CAMERA_RESOLUTIONS]
+        if initial_res not in res_choices:
+            res_choices.insert(0, initial_res)
+        self.camera_res_var = tk.StringVar(value=initial_res)
+        self.camera_res_combo = ttk.Combobox(
+            fps_bar,
+            textvariable=self.camera_res_var,
+            state="readonly",
+            width=10,
+            values=res_choices,
+        )
+        self.camera_res_combo.grid(row=0, column=3, sticky="w")
+        self.camera_res_combo.bind(
+            "<<ComboboxSelected>>", self._on_camera_resolution_selected
+        )
         ttk.Label(
             fps_bar,
             text=(
-                "Zmiana FPS ponownie łączy kamerę. Tryby 60/120 FPS wymagają "
-                "wsparcia kamery (zwykle trybu MJPG)."
+                "Zmiana FPS lub rozdzielczości ponownie łączy kamerę. "
+                "Tryby 60/120 FPS wymagają wsparcia kamery (zwykle MJPG)."
             ),
             style="Muted.TLabel",
-            wraplength=340,
+            wraplength=520,
             justify="left",
-        ).grid(row=0, column=2, sticky="w", padx=(10, 0))
+        ).grid(row=1, column=0, columnspan=5, sticky="w", pady=(6, 0))
 
         self.camera_diag_var = tk.StringVar(value="Diagnostyka: brak danych.")
         ttk.Label(
@@ -1600,9 +1622,17 @@ class CameraLapApp:
             bottom,
             textvariable=self.camera_controls_status_var,
             style="Muted.TLabel",
-            wraplength=380,
+            wraplength=300,
             justify="left",
         ).grid(row=0, column=1, sticky="w", padx=(10, 0))
+        self.camera_modes_btn = ttk.Button(
+            bottom,
+            text="Tryby kamery (V4L2)",
+            command=self._show_camera_modes,
+            image=self._icons.get("camera", 15, TEXT),
+            compound="left",
+        )
+        self.camera_modes_btn.grid(row=1, column=0, sticky="w", pady=(4, 0))
 
         ttk.Label(
             inner,
@@ -1672,6 +1702,89 @@ class CameraLapApp:
         else:
             self.set_status(f"Ustawiono {fps} FPS dla kamery.", "info")
         self._update_action_states()
+
+    def _sync_camera_resolution_from_profile(self) -> None:
+        if not hasattr(self, "camera_res_var"):
+            return
+        value = f"{self.profile.camera_width}x{self.profile.camera_height}"
+        values = [f"{w}x{h}" for w, h in CAMERA_RESOLUTIONS]
+        if value not in values:
+            values.insert(0, value)
+        self.camera_res_combo["values"] = values
+        self.camera_res_var.set(value)
+
+    def _camera_resolution_from_ui(self) -> tuple[int, int]:
+        text = self.camera_res_var.get().strip().lower().replace(" ", "")
+        for width, height in CAMERA_RESOLUTIONS:
+            if text == f"{width}x{height}":
+                return width, height
+        return int(self.profile.camera_width), int(self.profile.camera_height)
+
+    def _on_camera_resolution_selected(self, _event=None) -> None:
+        width, height = self._camera_resolution_from_ui()
+        if (int(self.profile.camera_width), int(self.profile.camera_height)) == (
+            width,
+            height,
+        ):
+            return
+        was_connected = self.camera is not None
+        self.profile.camera_width = width
+        self.profile.camera_height = height
+        self._schedule_profile_save()
+        if was_connected:
+            index = (
+                self._camera_index_connected
+                if self._camera_index_connected is not None
+                else self._camera_index_from_ui()
+            )
+            self.set_status(
+                f"Zmiana rozdzielczości na {width}x{height} — ponowne łączenie "
+                f"z kamerą {index}...",
+                "info",
+            )
+            self._connect_camera(index)
+        else:
+            self.set_status(
+                f"Ustawiono rozdzielczość {width}x{height} dla kamery.", "info"
+            )
+        self._update_action_states()
+
+    def _show_camera_modes(self) -> None:
+        if not sys.platform.startswith("linux"):
+            messagebox.showinfo(
+                "Tryby kamery",
+                "Lista trybów V4L2 jest dostępna tylko na Linuxie (Ubuntu).",
+                parent=self.root,
+            )
+            return
+        index = (
+            self._camera_index_connected
+            if self._camera_index_connected is not None
+            else self._camera_index_from_ui()
+        )
+        modes = enumerate_v4l2_modes(index)
+        if not modes:
+            messagebox.showinfo(
+                "Tryby kamery",
+                f"Nie udało się odczytać trybów kamery {index} (/dev/video{index}).\n"
+                "Sprawdź, czy kamera jest podłączona i czy urządzenie nie jest zajęte.",
+                parent=self.root,
+            )
+            return
+        lines = [
+            f"Kamera {index} (/dev/video{index}) — dostępne tryby V4L2:",
+            "",
+        ]
+        for mode in modes:
+            fps_text = (
+                ", ".join(f"{fps:g}" for fps in mode.fps) if mode.fps else "?"
+            )
+            lines.append(
+                f"{mode.pixel_format:4s}  {mode.width}x{mode.height}: {fps_text} fps"
+            )
+        if len(lines) > 42:
+            lines = lines[:42] + ["... (lista skrócona)"]
+        messagebox.showinfo("Tryby kamery", "\n".join(lines), parent=self.root)
 
     def _check_camera_fps_mismatch(self, snap: CameraSnapshot) -> None:
         if self._fps_mismatch_warned or snap.fps <= 0.0:
@@ -2052,6 +2165,7 @@ class CameraLapApp:
         self._sync_scales_from_profile()
         self._sync_race_controls_from_profile()
         self._sync_camera_fps_from_profile()
+        self._sync_camera_resolution_from_profile()
         self.timer.min_lap_time = self.profile.timing.min_lap_time
         self.timer.first_lap_grace_time = self.profile.timing.first_lap_grace_time
         self.timer.set_objects(self.profile.objects)
@@ -2281,16 +2395,18 @@ class CameraLapApp:
         self._last_render_time = 0.0
         self._last_ui_update = 0.0
         fps = int(self.profile.camera_fps)
+        width = int(self.profile.camera_width)
+        height = int(self.profile.camera_height)
         self._reset_camera_controls_panel()
         self.camera_controls_status_var.set(
-            f"Łączenie z kamerą {index} ({fps} FPS)..."
+            f"Łączenie z kamerą {index} ({width}x{height}, {fps} FPS)..."
         )
 
         self.profile.camera_index = index
         self._set_camera_combo_value(index)
         self._schedule_profile_save()
 
-        stream = CameraStream(index, fps=float(fps))
+        stream = CameraStream(index, width=width, height=height, fps=float(fps))
         self.camera = stream
         self._camera_index_connected = index
         self._camera_snapshot = CameraSnapshot(None, 0, "connecting", "", 0.0, 0, 0)
@@ -2299,7 +2415,9 @@ class CameraLapApp:
         self._draw_placeholder("Łączenie z kamerą...", "Oczekiwanie na obraz z kamery.")
         self.camera_info_var.set(f"Kamera {index}: łączenie...")
         self._camera_info_text = ""
-        self.set_status(f"Łączenie z kamerą {index} ({fps} FPS)...", "info")
+        self.set_status(
+            f"Łączenie z kamerą {index} ({width}x{height}, {fps} FPS)...", "info"
+        )
         self._update_action_states()
 
     def _stop_camera_worker(self) -> None:
@@ -3960,6 +4078,10 @@ class CameraLapApp:
         self.camera_combo.configure(state="readonly" if camera_enabled else "disabled")
         if hasattr(self, "camera_fps_combo"):
             self.camera_fps_combo.configure(
+                state="readonly" if camera_enabled else "disabled"
+            )
+        if hasattr(self, "camera_res_combo"):
+            self.camera_res_combo.configure(
                 state="readonly" if camera_enabled else "disabled"
             )
         self.refresh_cameras_btn.configure(state="normal" if camera_enabled else "disabled")

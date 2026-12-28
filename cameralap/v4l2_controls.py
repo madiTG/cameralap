@@ -292,3 +292,172 @@ def query_v4l2_controls(index: int) -> dict[str, V4L2ControlInfo] | None:
     if not sys.platform.startswith("linux"):
         return None
     return query_device_controls(f"/dev/video{int(index)}")
+
+
+# --- Enumeracja trybów V4L2 (bez v4l-utils) ---
+V4L2_FRMSIZE_TYPE_DISCRETE = 1
+V4L2_FRMIVAL_TYPE_DISCRETE = 1
+VIDIOC_ENUM_FMT = (3 << 30) | (64 << 16) | (ord("V") << 8) | 2
+VIDIOC_ENUM_FRAMESIZES = (3 << 30) | (44 << 16) | (ord("V") << 8) | 74
+VIDIOC_ENUM_FRAMEINTERVALS = (3 << 30) | (52 << 16) | (ord("V") << 8) | 75
+
+
+@dataclass(frozen=True)
+class V4L2ModeInfo:
+    """Jeden obsługiwany tryb kamery V4L2 (format, rozdzielczość, FPS-y)."""
+
+    pixel_format: str
+    width: int
+    height: int
+    fps: tuple[float, ...] = ()
+
+
+def parse_fmtdesc_reply(data: bytes) -> tuple[str, int] | None:
+    """Parsuje VIDIOC_ENUM_FMT -> (nazwa fourcc, surowy pixelformat)."""
+    if len(data) < 48:
+        return None
+    try:
+        pixelformat = struct.unpack_from("=I", bytes(data), 44)[0]
+    except struct.error:
+        return None
+    text = _pixel_format_text(pixelformat)
+    if not text:
+        return None
+    return text, int(pixelformat)
+
+
+def parse_framesize_reply(data: bytes) -> tuple[int, int, int] | None:
+    """Parsuje VIDIOC_ENUM_FRAMESIZES -> (typ, szerokość, wysokość)."""
+    if len(data) < 20:
+        return None
+    try:
+        size_type, width, height = struct.unpack_from("=III", bytes(data), 8)
+    except struct.error:
+        return None
+    if size_type != V4L2_FRMSIZE_TYPE_DISCRETE:
+        return None
+    if width <= 0 or height <= 0:
+        return None
+    return int(size_type), int(width), int(height)
+
+
+def parse_frameinterval_reply(data: bytes) -> tuple[int, int, int] | None:
+    """Parsuje VIDIOC_ENUM_FRAMEINTERVALS -> (typ, licznik, mianownik)."""
+    if len(data) < 28:
+        return None
+    try:
+        interval_type, numerator, denominator = struct.unpack_from(
+            "=III", bytes(data), 16
+        )
+    except struct.error:
+        return None
+    if interval_type != V4L2_FRMIVAL_TYPE_DISCRETE:
+        return None
+    return int(interval_type), int(numerator), int(denominator)
+
+
+def enumerate_device_modes(device_path: str) -> list[V4L2ModeInfo]:
+    """Zwraca listę trybów kamery V4L2 (format, rozdzielczości, FPS-y)."""
+    if not sys.platform.startswith("linux"):
+        return []
+    try:
+        import fcntl
+    except ImportError:
+        return []
+
+    fd = None
+    for flags in (os.O_RDWR | os.O_NONBLOCK, os.O_RDONLY | os.O_NONBLOCK):
+        try:
+            fd = os.open(device_path, flags)
+            break
+        except OSError:
+            continue
+    if fd is None:
+        return []
+
+    modes: list[V4L2ModeInfo] = []
+    try:
+        for format_index in range(64):
+            fbuf = bytearray(64)
+            struct.pack_into("=II", fbuf, 0, format_index, V4L2_BUF_TYPE_VIDEO_CAPTURE)
+            try:
+                freply = fcntl.ioctl(fd, VIDIOC_ENUM_FMT, fbuf, True)
+            except OSError:
+                break
+            fdata = (
+                freply
+                if isinstance(freply, (bytes, bytearray)) and len(freply) >= 64
+                else bytes(fbuf)
+            )
+            fmt_parsed = parse_fmtdesc_reply(fdata)
+            if fmt_parsed is None:
+                continue
+            format_text, pixelformat = fmt_parsed
+
+            for size_index in range(64):
+                sbuf = bytearray(44)
+                struct.pack_into("=II", sbuf, 0, size_index, pixelformat)
+                try:
+                    sreply = fcntl.ioctl(fd, VIDIOC_ENUM_FRAMESIZES, sbuf, True)
+                except OSError:
+                    break
+                sdata = (
+                    sreply
+                    if isinstance(sreply, (bytes, bytearray)) and len(sreply) >= 44
+                    else bytes(sbuf)
+                )
+                size_parsed = parse_framesize_reply(sdata)
+                if size_parsed is None:
+                    break
+                _size_type, width, height = size_parsed
+
+                fps_values: set[float] = set()
+                for interval_index in range(32):
+                    ibuf = bytearray(52)
+                    struct.pack_into(
+                        "=IIII",
+                        ibuf,
+                        0,
+                        interval_index,
+                        pixelformat,
+                        width,
+                        height,
+                    )
+                    try:
+                        ireply = fcntl.ioctl(
+                            fd, VIDIOC_ENUM_FRAMEINTERVALS, ibuf, True
+                        )
+                    except OSError:
+                        break
+                    idata = (
+                        ireply
+                        if isinstance(ireply, (bytes, bytearray)) and len(ireply) >= 52
+                        else bytes(ibuf)
+                    )
+                    interval = parse_frameinterval_reply(idata)
+                    if interval is None:
+                        break
+                    _itype, numerator, denominator = interval
+                    if numerator > 0 and denominator > 0:
+                        fps_values.add(round(denominator / numerator, 3))
+                modes.append(
+                    V4L2ModeInfo(
+                        pixel_format=format_text,
+                        width=width,
+                        height=height,
+                        fps=tuple(sorted(fps_values, reverse=True)),
+                    )
+                )
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    return modes
+
+
+def enumerate_v4l2_modes(index: int) -> list[V4L2ModeInfo]:
+    """Zwraca tryby dla kamery o indeksie OpenCV (/dev/videoN)."""
+    if not sys.platform.startswith("linux"):
+        return []
+    return enumerate_device_modes(f"/dev/video{int(index)}")

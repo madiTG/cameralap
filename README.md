@@ -30,10 +30,13 @@ zaznaczonych raz na podglądzie. Program działa na Windows i Ubuntu.
 - sterowanie parametrami kamery w zakładce **Kamera**: zoom, ostrość/autofokus,
   ekspozycja/auto ekspozycja, czułość/ISO (Gain), balans bieli/auto WB,
   jasność, kontrast, nasycenie, ostrość obrazu i gamma (zależnie od sprzętu),
-- wybór **FPS kamery** (15, 25, 30, 50, 60, 90, 120; domyślnie 30) z zapisem
-  w profilu, automatycznym trybem MJPG (V4L2 od 20 FPS), wyborem backendu
-  Windows (MSMF, awaryjnie DSHOW) i przyspieszaną pętlą przetwarzania przy
-  wysokich wartościach (np. 90 FPS → 10 ms),
+- wybór **FPS kamery** (15, 25, 30, 50, 60, 90, 120; domyślnie 30) i
+  **rozdzielczości** (1280x720, 1920x1080, 640x480) z zapisem w profilu,
+  automatycznym trybem MJPG (V4L2 od 20 FPS), wyborem backendu Windows (MSMF,
+  awaryjnie DSHOW) i przyspieszaną pętlą przetwarzania przy wysokich
+  wartościach (np. 90 FPS → 10 ms),
+- diagnostyka strumienia i podgląd dostępnych trybów kamery V4L2 w aplikacji
+  (bez instalowania `v4l-utils`),
 - tryb wyścigu z ustawianym dystansem (np. 20 okrążeń) i dwoma trybami:
   **Kto pierwszy** oraz **Najlepszy czas** (najkrótsze pojedyncze okrążenie),
 - baner z ustawieniami wyścigu, aktualnym liderem i wynikiem końcowym,
@@ -171,7 +174,11 @@ Jeśli kamera nie jest widoczna, sprawdź `ls -la /dev/video*`.
      próbowany awaryjnie. Rzeczywisty FPS widać na pasku informacyjnym kamery;
      podczas łączenia pokazywana jest nazwa używanego backendu, np.
      `łączenie (MSMF)...`.
-   - **Diagnostyka strumienia** - linia pod wyborem FPS pokazuje na żywo:
+   - **Rozdzielczość** - wybór 1280x720 (domyślnie), 1920x1080 lub 640x480.
+     Zmiana rozdzielczości ponownie łączy kamerę i jest zapisywana w profilu
+     (`camera_width`, `camera_height`). Np. dla W90 na Ubuntu warto porównać
+     1280x720 i 1920x1080, jeśli w 720p kamera nie osiąga 30 FPS.
+   - **Diagnostyka strumienia** - linia pod wyborem FPS/rozdzielczości pokazuje na żywo:
      rozdzielczość, **format** (`MJPG`, `YUYV`, `YUY2`, ...), backend
      (`V4L2`/`MSMF`/`DSHOW`), zmierzony FPS, żądany FPS i FPS wynegocjowany
      przez kamerę, a dla formatów niekompresowanych także szacowaną
@@ -179,6 +186,11 @@ Jeśli kamera nie jest widoczna, sprawdź `ls -la /dev/video*`.
      i FPS są odczytywane natywnie przez `VIDIOC_G_FMT`/`VIDIOC_G_PARM`
      (z awaryjnym odczytem z OpenCV). Pozwala to szybko rozpoznać, czy niski
      FPS wynika z formatu YUYV i braku przepustowości USB 2.0.
+   - **Tryby kamery (V4L2)** - przycisk w zakładce **Kamera** (Ubuntu) wypisuje
+     wszystkie tryby zgłaszane przez urządzenie: format, rozdzielczość i listę
+     FPS-ów (odczyt natywny `VIDIOC_ENUM_FMT`/`ENUM_FRAMESIZES`/
+     `ENUM_FRAMEINTERVALS`, bez `v4l2-ctl`). Pozwala sprawdzić, czy np.
+     `1280x720 MJPG 30` istnieje i czy `1920x1080 MJPG 30` jest dostępne.
    - **Auto ekspozycja**, **Auto balans bieli**, **Autofokus** - przełączniki
      trybów automatycznych; przy włączonym trybie automatycznym powiązany suwak
      jest blokowany,
@@ -241,8 +253,9 @@ roboczy procesu; skrypty `run_windows.bat` i `run_ubuntu.sh` nie zmieniają go):
   autka, próbki kolorów, obszar aktywacji, parametry wykrywania, grace period
   między okrążeniami i pierwszego okrążenia,
   ustawienia wyścigu (włączenie, liczba okrążeń, tryb, dźwiękowy starter,
-  blokada kierunku), wybrana kamera oraz jej **FPS** (`camera_fps`, domyślnie
-  30). Parametry kamery (zoom, ekspozycja, balans bieli itd.) nie są zapisywane
+  blokada kierunku), wybrana kamera, jej **FPS** (`camera_fps`, domyślnie 30)
+  oraz **rozdzielczość** (`camera_width`/`camera_height`, domyślnie 1280x720).
+  Parametry kamery (zoom, ekspozycja, balans bieli itd.) nie są zapisywane
   w profilu - po podłączeniu aplikacja odczytuje ich aktualny stan z kamery
   (sprzęt zwykle pamięta ustawienia).
   Przy następnym uruchomieniu profil jest wczytywany automatycznie, więc autek

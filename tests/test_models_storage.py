@@ -151,6 +151,20 @@ class ModelsTests(unittest.TestCase):
         self.assertEqual(Profile.from_dict({"camera_fps": 1}).camera_fps, 5)
         self.assertEqual(Profile(camera_fps=60).to_dict()["camera_fps"], 60)
 
+    def test_profile_camera_resolution_defaults_and_validation(self) -> None:
+        self.assertEqual((Profile().camera_width, Profile().camera_height), (1280, 720))
+        legacy = Profile.from_dict({"camera_index": 0})
+        self.assertEqual((legacy.camera_width, legacy.camera_height), (1280, 720))
+        full_hd = Profile.from_dict({"camera_width": 1920, "camera_height": 1080})
+        self.assertEqual((full_hd.camera_width, full_hd.camera_height), (1920, 1080))
+        invalid = Profile.from_dict({"camera_width": 999, "camera_height": 333})
+        self.assertEqual((invalid.camera_width, invalid.camera_height), (1280, 720))
+        self.assertEqual(
+            (Profile(camera_width=640, camera_height=480).to_dict()["camera_width"],
+             Profile(camera_width=640, camera_height=480).to_dict()["camera_height"]),
+            (640, 480),
+        )
+
     def test_profile_rejects_non_object(self) -> None:
         with self.assertRaises(ValueError):
             Profile.from_dict([1, 2, 3])

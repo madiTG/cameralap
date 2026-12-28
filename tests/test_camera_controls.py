@@ -680,6 +680,95 @@ class V4L2FormatParsingTests(unittest.TestCase):
         self.assertEqual(parse_parm_fps(bytes(data)), 0.0)
         self.assertEqual(parse_parm_fps(b""), 0.0)
 
+    def test_parse_mode_enumeration_replies(self):
+        pix = int.from_bytes(b"MJPG", "little")
+        fmtdesc = bytearray(64)
+        struct.pack_into("=I", fmtdesc, 44, pix)
+        self.assertEqual(v4l2_module.parse_fmtdesc_reply(bytes(fmtdesc)), ("MJPG", pix))
+
+        framesize = bytearray(44)
+        struct.pack_into("=III", framesize, 8, 1, 1920, 1080)
+        self.assertEqual(
+            v4l2_module.parse_framesize_reply(bytes(framesize)),
+            (1, 1920, 1080),
+        )
+        struct.pack_into("=III", framesize, 8, 2, 0, 0)
+        self.assertIsNone(v4l2_module.parse_framesize_reply(bytes(framesize)))
+
+        frmival = bytearray(52)
+        struct.pack_into("=III", frmival, 16, 1, 1, 30)
+        self.assertEqual(
+            v4l2_module.parse_frameinterval_reply(bytes(frmival)),
+            (1, 1, 30),
+        )
+        struct.pack_into("=III", frmival, 16, 1, 1, 0)
+        self.assertEqual(
+            v4l2_module.parse_frameinterval_reply(bytes(frmival)),
+            (1, 1, 0),
+        )
+
+    def test_enumerate_device_modes_reads_formats_sizes_and_fps(self):
+        mjpg = int.from_bytes(b"MJPG", "little")
+        yuyv = int.from_bytes(b"YUYV", "little")
+
+        def fake_ioctl(fd, request, buf, mutate=True):
+            if request == v4l2_module.VIDIOC_ENUM_FMT:
+                index = struct.unpack_from("=I", buf, 0)[0]
+                formats = [mjpg, yuyv]
+                if index >= len(formats):
+                    raise OSError(22, "Invalid argument")
+                reply = bytearray(64)
+                struct.pack_into("=II", reply, 0, index, 1)
+                struct.pack_into("=I", reply, 44, formats[index])
+                buf[:] = reply
+                return bytes(buf)
+            if request == v4l2_module.VIDIOC_ENUM_FRAMESIZES:
+                index, pixfmt = struct.unpack_from("=II", buf, 0)
+                sizes = {
+                    mjpg: [(1280, 720), (1920, 1080)],
+                    yuyv: [(1280, 720)],
+                }.get(pixfmt, [])
+                if index >= len(sizes):
+                    raise OSError(22, "Invalid argument")
+                width, height = sizes[index]
+                reply = bytearray(44)
+                struct.pack_into("=II", reply, 0, index, pixfmt)
+                struct.pack_into("=III", reply, 8, 1, width, height)
+                buf[:] = reply
+                return bytes(buf)
+            if request == v4l2_module.VIDIOC_ENUM_FRAMEINTERVALS:
+                index, pixfmt, width, height = struct.unpack_from("=IIII", buf, 0)
+                fps_map = {
+                    (mjpg, 1280, 720): [30],
+                    (mjpg, 1920, 1080): [30],
+                    (yuyv, 1280, 720): [15],
+                }
+                fps_values = fps_map.get((pixfmt, width, height), [])
+                if index >= len(fps_values):
+                    raise OSError(22, "Invalid argument")
+                reply = bytearray(52)
+                struct.pack_into("=IIII", reply, 0, index, pixfmt, width, height)
+                struct.pack_into("=III", reply, 16, 1, 1, fps_values[index])
+                buf[:] = reply
+                return bytes(buf)
+            raise OSError(25, "Inappropriate ioctl")
+
+        fake_fcntl = types.SimpleNamespace(ioctl=fake_ioctl)
+        with mock.patch.object(v4l2_module.sys, "platform", "linux"), mock.patch.object(
+            v4l2_module.os, "O_NONBLOCK", 0x800, create=True
+        ), mock.patch.object(v4l2_module.os, "open", return_value=7), mock.patch.object(
+            v4l2_module.os, "close"
+        ), mock.patch.dict(sys.modules, {"fcntl": fake_fcntl}):
+            modes = v4l2_module.enumerate_device_modes("/dev/video0")
+        self.assertEqual(
+            [(m.pixel_format, m.width, m.height, m.fps) for m in modes],
+            [
+                ("MJPG", 1280, 720, (30.0,)),
+                ("MJPG", 1920, 1080, (30.0,)),
+                ("YUYV", 1280, 720, (15.0,)),
+            ],
+        )
+
 
 class StreamDiagnosticsTests(unittest.TestCase):
     def test_decode_fourcc(self):
