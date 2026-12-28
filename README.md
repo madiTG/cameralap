@@ -357,8 +357,20 @@ Przykładowy fragment raportu:
   FPS (60 FPS → ok. 15 ms, 90 FPS → ok. 10 ms, 120 FPS → ok. 7 ms), żeby
   wykrywanie odbierało każdą klatkę; podgląd na canvasie jest odświeżany ok.
   33 Hz, a tabela wyników ok. 12 Hz, żeby nie przeciążać Tkintera. Na Ubuntu
-  listę dostępnych trybów (rozdzielczość, FPS, MJPG/YUYV) pokazuje
-  `v4l2-ctl --device /dev/video0 --list-formats-ext`.
+  listę dostępnych trybów (rozdzielczość, FPS, MJPG/YUYV) pokazuje przycisk
+  **Tryby kamery (V4L2)** w zakładce **Kamera** oraz skrypt
+  `diagnostyka_kamery.py` — bez potrzeby instalowania `v4l-utils`.
+- **Skrypt diagnostyczny `diagnostyka_kamery.py`.** Uruchom go na Ubuntu bez
+  otwartej aplikacji:
+  ```bash
+  .venv/bin/python diagnostyka_kamery.py
+  ```
+  Skrypt zapisuje `diagnostyka_kamery.txt` w katalogu repozytorium: wersje
+  systemu/OpenCV, tryby V4L2, kontrolki, pomiary surowego FPS dla MJPG
+  1280x720 i 1920x1080 z buforem domyślnym/1/2/4 oraz test `CameraStream`
+  (ścieżka aplikacji bez GUI). Plik można od razu Commitować i wypchnąć
+  (`git add diagnostyka_kamery.txt && git commit -m "Diagnostyka kamery" &&
+  git push`), żeby przesłać wyniki na drugi komputer.
 
 ## Ważne wskazówki i ograniczenia
 
@@ -445,12 +457,16 @@ Przykładowy fragment raportu:
   MSMF, który dla W90 negocjuje 1280x720@30. Pierwsze połączenie przez MSMF
   może potrwać ok. 25–30 s — pasek kamery pokazuje wtedy
   `łączenie (MSMF)...`; jeśli po ~1 s od startu obrazu widzisz `-- FPS`, poczekaj
-  na pierwsze okno pomiaru (0,5 s). Na Ubuntu sprawdź, czy tryb 1280x720 ma
-  MJPG i 30 FPS (`v4l2-ctl --list-formats-ext`); od 20 FPS aplikacja wymusza
-  MJPG. Jeśli kamera jest za hubem USB 2.0, podłącz ją bezpośrednio do portu
-  USB. Ciemny obraz przy działającym podglądzie to zwykle zbyt niska ręczna
-  ekspozycja lub zbyt duży gain — włącz **Auto ekspozycję** albo zwiększ
-  ekspozycję w zakładce **Kamera**.
+  na pierwsze okno pomiaru (0,5 s). Na Ubuntu sprawdź przyciskiem **Tryby
+  kamery (V4L2)** w zakładce **Kamera**, czy tryb 1280x720 ma MJPG i 30 FPS;
+  od 20 FPS aplikacja wymusza MJPG. Jeśli tryb ma 30 FPS, a aplikacja pokazuje
+  ~15 FPS (format MJPG, kompresowany), uruchom bez otwartej aplikacji
+  `.venv/bin/python diagnostyka_kamery.py`: porówna on surowe przechwytywanie
+  OpenCV z buforami domyślnym/1/2/4 i ścieżkę `CameraStream`. Jeśli kamera jest
+  za hubem USB 2.0, podłącz ją bezpośrednio do portu USB. Ciemny obraz przy
+  działającym podglądzie to zwykle zbyt niska ręczna ekspozycja lub zbyt duży
+  gain — włącz **Auto ekspozycję** albo zwiększ ekspozycję w zakładce
+  **Kamera**.
 - **Błędy V4L2 przy przesuwaniu suwaków na Ubuntu** (np. `VIDIOC_S_CTRL:
   Invalid argument`, `Unsupported property`, `VIDIOC_G_CTRL`). Aplikacja
   wykrywa dostępne kontrolki i ich zakresy natywnie przez `VIDIOC_QUERYCTRL`,
@@ -477,6 +493,7 @@ Po aktywacji środowiska wirtualnego na Windows:
 
 ```text
 main.py                 # punkt uruchomienia
+diagnostyka_kamery.py   # skrypt diagnostyczny (zapisuje diagnostyka_kamery.txt)
 requirements.txt        # zależności Pythona
 run_windows.bat         # uruchomienie na Windows (tworzy .venv)
 run_ubuntu.sh           # uruchomienie na Ubuntu (tworzy .venv)
